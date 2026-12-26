@@ -1,6 +1,6 @@
 # Security policy
 
-Report vulnerabilities privately through [GitHub security advisories](https://github.com/balint-kocsis/PQC-Migration-Tester/security/advisories/new) when available, or contact the repository owner privately. Include affected commit, expected and actual behavior, and reproduction steps using synthetic data. Keep credentials, private keys, and proprietary artifacts out of reports.
+Report vulnerabilities privately through [GitHub security advisories](https://github.com/balint-kocsis/PQC-Migration-Tester/security/advisories/new). Sign in to GitHub to open the form. Include the affected commit, expected and actual behavior, and reproduction steps using synthetic data. Keep credentials, private keys, and proprietary artifacts out of reports.
 
 The CLI validates bounded UTF-8 JSON against bundled local schemas. Treat policies, evidence, artifacts and baselines as untrusted. The operator must authorize the policy and obtain authenticated, fresh report digests independently. Evidence can identify a system. Doctor omits installation paths by default. Review historical reports and output from `doctor --show-paths` before sharing.
 
@@ -20,4 +20,6 @@ Discovery reads explicitly selected files and immediate directory entries only. 
 
 ## Repository controls
 
-Before merging, the owner should protect the default branch by requiring pull requests, owner review, the CI matrix and secret-scan checks, and by blocking force pushes. Enable private vulnerability reporting where supported. Repository settings and any security exception require owner review.
+The [default branch rules](https://github.com/balint-kocsis/PQC-Migration-Tester/rules/30562674) require a pull request, resolved review conversations and ten passing checks against the current base branch. These cover the distribution build, secret scan and eight Linux and Windows jobs. The rules block force pushes and branch deletion.
+
+Owner approval is required for merges, releases, repository settings and security exceptions. The branch rules allow the owner to merge without a second reviewer.

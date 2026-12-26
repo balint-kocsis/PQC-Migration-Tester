@@ -4,9 +4,9 @@ Can a 4 KiB firmware slot hold an ML-DSA-87 signature? The raw signature needs 4
 
 PQC Migration Tester is a local Python CLI for checking a proposed move from classical signatures to pure ML-DSA. It evaluates storage and verification requirements, verifies detached signatures and compares provider behavior across runs.
 
-[Try the example](#quick-start) · [Run from a checkout](#run-from-a-checkout) · [Inventory public files](#inventory-selected-public-files) · [Security policy](SECURITY.md)
+[Try the example](#quick-start) · [Storage calculator](https://balint-kocsis.github.io/PQC-Migration-Tester/) · [Run from a checkout](#run-from-a-checkout) · [Inventory public files](#inventory-selected-public-files) · [Security policy](SECURITY.md)
 
-**Pre-release 0.1.0a1.** An assessment PASS covers the selected policy. An inventory PASS covers the selected files. Device acceptance needs separate evidence. Both adapters use OpenSSL and cannot establish implementation independence.
+**[Alpha 0.1.0a1](https://github.com/balint-kocsis/PQC-Migration-Tester/releases/tag/v0.1.0-alpha.1).** An assessment PASS covers the selected policy. An inventory PASS covers the selected files. Device acceptance needs separate evidence. Both adapters use OpenSSL and cannot establish implementation independence.
 
 ## Quick start
 
@@ -67,11 +67,14 @@ Zero margin excludes all overhead. Expected exits assume the cryptography adapte
 
 ## Assessment workflow
 
+This flow applies to `assess`. The [architecture](#architecture) below shows how the other commands produce their reports.
+
 ```mermaid
 flowchart TD
  A["Validate policy and read-only inputs"] --> B["Probe selected providers"]
- B --> C["Run vectors, transfer checks and local measurements"]
- C --> D["Evaluate budgets, authorizations and target evidence"]
+ B --> C["Run vectors, verification controls and local measurements"]
+ C --> S["Verify detached and legacy signatures when requested"]
+ S --> D["Evaluate budgets, authorizations and target evidence"]
  D --> E["Enrich findings and validate report"]
  E --> F["PASS / BLOCKED / INCONCLUSIVE / ERROR"]
 ```
@@ -105,24 +108,27 @@ This synthetic case isolates storage. The generous test latency ceiling avoids g
 
 ## Architecture
 
+`migration.py` routes five commands. Each command validates its own report before displaying the result or writing JSON. Only `assess` evaluates a migration policy.
+
 ```mermaid
 flowchart TD
- I[Artifact / policy / baseline] --> M[migration.py]
- M -->|Selected public files| D[inventory.py]
- D -->|Coverage and findings| M
- M -->|Explicit KEM profile| K[kem.py]
- K --> P
- M --> R[regression.py]
- M --> P[providers.py]
- R --> P
- M --> E[policy.py]
- R -->|Test evidence| M
- P -->|Capability evidence| M
- E -->|Decision| M
- M --> O[JSON / terminal / exit code]
+ CLI["Python CLI · migration.py"] --> D["discover"]
+ CLI --> A["assess"]
+ CLI --> C["compare"]
+ CLI --> P["doctor / interoperability"]
+ D -->|Public files| IV["Inventory v1"]
+ A -->|Migration policy| EV["Evidence v2"]
+ C -->|Saved runs| EV
+ P -->|Signatures| EV
+ P -->|ML-KEM| KV["KEM v1"]
+ IV --> O["Terminal, optional JSON and exit code"]
+ EV --> O
+ KV --> O
 ```
 
-The policy evaluator remains independent of cryptographic execution, allowing security decisions to be tested without native providers. Discovery uses a separate parser and report contract.
+`doctor` runs signature self-tests by default. Select an ML-KEM profile with `--algorithm` to test key establishment instead. `interoperability` requires an explicit algorithm and both provider interfaces, and checks both directions.
+
+`compare` reads two distinct runs of the same kind and scope without probing providers. It accepts assessment reports or interoperability reports. Inventory and doctor results cannot serve as regression baselines. ML-KEM comparisons cover functional outcomes only.
 
 | Module | Responsibility |
 |---|---|
@@ -131,7 +137,7 @@ The policy evaluator remains independent of cryptographic execution, allowing se
 | pqc_migration_tester/kem.py | ML-KEM exchanges, public key checks and comparison |
 | providers.py | Capability discovery, sign/verify, public-key serialization, provider identity |
 | regression.py | Known-answer and negative tests, bidirectional interoperability, benchmarking and baseline comparison |
-| policy.py | Pure deterministic constraint evaluation; no cryptographic operations or external I/O |
+| policy.py | Deterministic assessment of supplied evidence without cryptographic operations or external I/O |
 
 The adapters keep disposable signing handles local to their issuer. Cross-provider checks transfer signatures and public verification material. The CLI assembles typed evidence, applies local references and validates JSON before publication.
 
@@ -333,6 +339,8 @@ References include [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) Table 3
 
 The separate [strict policy](tests/fixtures/policy-v1.json) uses ML-DSA-65. The following assessment returns INCONCLUSIVE (2) with the opaque fixture because mandatory evidence is missing. Supply a trusted OpenSSL CLI for cross-provider checks, obtain authorized legacy artifact and key digests from the issuer, and collect authenticated target results for the exact policy and payload. The [binding rules](#assessing-a-migration-in-python) describe the required fields. Both available adapters share OpenSSL. Independent implementation evidence remains unavailable with this provider pair, so this strict policy cannot pass.
 
+The final command assumes two previously saved reports and independently authenticated digests in `BASELINE_PIN` and `CURRENT_PIN`.
+
 ```bash
 python migration.py doctor
 python migration.py assess tests/fixtures/storage-v1.json --policy tests/fixtures/policy-v1.json --output assessment.json
@@ -359,7 +367,7 @@ By default the terminal groups repeated advice. Use `--output -` for JSON on std
 
 ### Interpreting provider upgrades
 
-`compare` reads authenticated reports and checks their coverage against local pinned vectors without probing installed providers. Comparing different assessment modes or signed inputs returns INCONCLUSIVE. Historical v1 assessments are model-only. Three finding IDs explain the result.
+For signature runs, `compare` checks authenticated reports against local pinned vectors without probing installed providers. Comparing different assessment modes or signed inputs returns INCONCLUSIVE. Historical v1 assessments are model-only. Three finding IDs explain a provider upgrade. [ML-KEM comparisons](#test-ml-kem-key-establishment) use a separate `kem-comparison` finding.
 
 | Finding ID | What it checks | Example after changing only the measured provider version |
 |---|---|---|
@@ -469,14 +477,12 @@ Use `compare(baseline, current)` with caller-authenticated `Snapshot(checks, pro
 
 ```mermaid
 flowchart TD
- U[Untrusted artifact / policy / baseline] --> V[Schema and path validation]
- V --> L[Bounded local execution]
- L --> K[Disposable test keys]
- L --> P[Approved crypto providers]
- L --> D[Deterministic policy]
- K --> R[Sanitized evidence]
- P --> R
- D --> R
+ U["Selected files, policies and reports"] --> V["Path, size and format checks"]
+ V --> L["Bounded local execution"]
+ L -->|When required| P["Provider operations"]
+ P -->|Check outcomes| R["Validated report"]
+ L -->|Local checks| R
+ R --> O["Terminal and optional JSON"]
 ```
 
 | ID | Mandatory guardrail |
@@ -494,11 +500,19 @@ flowchart TD
 | SEC-11 | Pinned dependencies and vectors, integrity checks, SBOM, vulnerability and secret scanning, least-privilege CI. |
 | SEC-12 | No certification, universal security or unsupported hardware assurance claims. |
 
-Limits are 64 MiB per artifact, 1 MiB per JSON document and 8 KiB per legacy key or signature. Sequential provider work shares a 120-second command budget with a 30-second ceiling per external invocation. Deadline checks are cooperative in-process. Use OS isolation for hard CPU, memory, filesystem and network limits. The application performs no network assessment or automatic downloads.
+Limits are 64 MiB per artifact, 1 MiB per JSON document and 8 KiB per detached or legacy key or signature. [Discovery](#inventory-selected-public-files) has separate collection limits. Sequential provider work shares a 120-second command budget with a 30-second ceiling per external invocation. Deadline checks are cooperative in-process. Use OS isolation for hard CPU, memory, filesystem and network limits. The application performs no network assessment or automatic downloads.
 
 ## Assessment output and evidence enrichment
 
-The [versioned contracts](pqc_migration_tester/schemas) use JSON Schema Draft 2020-12. New [v2 reports](pqc_migration_tester/schemas/evidence-v2.json) include `tool_version` and `assessment_mode` (null outside an identified assessment scope). Version 1 documents remain readable. `parse_policy` and `parse_evidence` enforce a 1 MiB UTF-8 input limit, unique keys, finite numbers, and integer tokens for integer fields. Schema validation checks document structure only.
+The [versioned contracts](pqc_migration_tester/schemas) use JSON Schema Draft 2020-12. Choose the reader in `migration.py` by command and profile.
+
+| Report | Schema written | Python reader |
+|---|---|---|
+| `discover` | [Inventory v1](pqc_migration_tester/schemas/inventory-v1.json) | `parse_inventory` |
+| ML-KEM `doctor` or `interoperability` | [KEM v1](pqc_migration_tester/schemas/kem-v1.json) | `parse_kem` |
+| Signature `doctor` or `interoperability`, `assess` and all `compare` summaries | [Evidence v2](pqc_migration_tester/schemas/evidence-v2.json) | `parse_evidence` |
+
+All three report formats include `tool_version`. Evidence v2 also includes `assessment_mode` (null outside an identified assessment scope). `parse_evidence` still reads [historical v1 reports](pqc_migration_tester/schemas/evidence-v1.json). The readers enforce a 1 MiB UTF-8 input limit, unique keys, finite numbers and integer tokens for integer fields. Schema validation checks document structure only.
 
 Fields depend on the command. Assessment reports include artifact and policy digests, local environment, provider versions, algorithm profiles, test outcomes, vector revisions, measurements, findings, limitations and the decision. Comparison binds the input reports by digest. Reports exclude private keys and payload bytes.
 
