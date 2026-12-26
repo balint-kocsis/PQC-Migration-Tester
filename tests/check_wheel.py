@@ -107,6 +107,84 @@ class InstalledWheel(TestCase):
         self.invoke(2, *compare)
         self.invoke(0, *compare, *pins)
 
+    def test_tls_session(self) -> None:
+        """Verify the documented synthetic pin and installed session resources."""
+        args = (
+            "assess",
+            "--service-evidence",
+            str(ROOT / "examples/tls-session.json"),
+            "--policy",
+            str(ROOT / "examples/tls-policy.json"),
+            "--output",
+            "-",
+        )
+        self.invoke(2, *args)
+        result = self.invoke(
+            0,
+            *args,
+            "--trusted-service-sha256",
+            "30bd512bb0f4e385606d414cdf1c13a9dd0d7d59d9a51fda3431afbf9be5d456",
+        )
+        report = migration.parse_tls_report(result.stdout)
+        self.assertEqual(report["negotiated_group"], "X25519MLKEM768")
+        self.assertEqual(report["server_authentication"], "outside-scope")
+        self.assertIn(b"one TLS session", result.stderr)
+
+    def test_device_timing(self) -> None:
+        """Exercise both installed v3 schemas with deterministic device readings."""
+        sample = ROOT / "examples/sample.bin"
+        policy_doc = json.loads((ROOT / "examples/local-5120.json").read_bytes())
+        policy_doc["requirements"]["target_device_validation"] = True
+        policy_doc["target_environment"] = "board-a"
+        config, target = Path("device-policy.json"), Path("target.json")
+        config.write_bytes(json.dumps(policy_doc).encode())
+        pins = []
+        for label, p95 in (("baseline", 1_000_000), ("current", 90_000_000)):
+            proof = dict(
+                schema_version=3,
+                environment="board-a",
+                mode="pure",
+                algorithm="ML-DSA-87",
+                artifact_sha256=hashlib.sha256(sample.read_bytes()).hexdigest(),
+                policy_sha256=hashlib.sha256(config.read_bytes()).hexdigest(),
+                outcome="valid",
+                verify_p95_ns=p95,
+                timing_profile={
+                    "method_sha256": "1" * 64,
+                    "workload_sha256": "2" * 64,
+                    "environment_sha256": "3" * 64,
+                },
+            )
+            target.write_bytes(json.dumps(proof).encode())
+            output = Path(f"{label}.json")
+            self.invoke(
+                0,
+                "assess",
+                str(sample),
+                "--policy",
+                str(config),
+                "--target",
+                str(target),
+                "--trusted-target-sha256",
+                hashlib.sha256(target.read_bytes()).hexdigest(),
+                "--output",
+                str(output),
+            )
+            pins.extend(
+                [
+                    f"--trusted-{label}-sha256",
+                    hashlib.sha256(output.read_bytes()).hexdigest(),
+                ]
+            )
+        result = self.invoke(
+            0, "compare", "baseline.json", "current.json", *pins, "--output", "-"
+        )
+        self.assertIn(b"1 ms -> 90 ms  delta +89 ms", result.stderr)
+        comparison = migration.parse_evidence(result.stdout)
+        self.assertEqual(
+            [m["value"] for m in comparison["measurements"]], [1_000_000, 90_000_000]
+        )
+
     def test_providers(self) -> None:
         """Exercise both interfaces where declared and fail closed everywhere else."""
         binary = os.environ.get("PQC_TEST_OPENSSL")
@@ -180,6 +258,16 @@ class InstalledWheel(TestCase):
             next(iter(report["public_keys"].values()))["name"], "ML-DSA-65"
         )
         self.assertNotIn(key.name.encode(), result.stdout + result.stderr)
+        self.assertIn(b"standalone-key  ML-DSA-65  x1", result.stderr)
+        self.assertIn(b"F001#1  standalone-key  ML-DSA-65", result.stderr)
+        shown = self.invoke(0, "discover", str(key), "--show-paths", "--output", "-")
+        self.assertIn(key.name.encode(), shown.stderr)
+        self.assertIn(key.name.encode(), shown.stdout)
+        partial = self.invoke(2, "discover", str(key), "unavailable.der")
+        self.assertIn(b"1/2 files complete", partial.stdout)
+        self.assertIn(b"F002  unreadable", partial.stdout)
+        self.assertNotIn(b"unavailable.der", partial.stdout + partial.stderr)
+        self.assertEqual(self.invoke(0, "discover", str(key)).stdout, result.stderr)
         self.assertEqual(key.read_bytes(), bytes.fromhex(case.pk))
         partial = self.invoke(2, "discover", str(key), "missing.der", "--output", "-")
         coverage = migration.parse_inventory(partial.stdout)["coverage"]
@@ -219,6 +307,13 @@ class InstalledWheel(TestCase):
         self.assertEqual(doc["assessment_mode"], "detached")
         self.assertEqual(doc["detached"]["outcomes"], {"cryptography": "valid"})
         self.assertIn(b"Detached signature verified", result.stderr)
+        self.assertIn(b"FR-05 detached-signature", result.stderr)
+        missing = self.invoke(2, *args[:4], "--output", "-")
+        self.assertIn(b"--public-key", missing.stderr)
+        self.assertIn(b"--signature", missing.stderr)
+        self.assertEqual(
+            migration.parse_evidence(missing.stdout)["decision"], "INCONCLUSIVE"
+        )
         Path("payload.bin").write_bytes(b"altered")
         self.invoke(1, *args)
 

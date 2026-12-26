@@ -168,6 +168,32 @@ def test_invalid_signature(
     )
 
 
+def test_release_guidance(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Distinguish exact verification, missing inputs, mismatch and device evidence."""
+    args = signed_files(tmp_path)
+    assert m.main(args[:4]) == 2
+    lines = capsys.readouterr().out.splitlines()
+    assert "FR-05 detached-signature" in lines[1]
+    assert "--public-key" in lines[2] and "--signature" in lines[2]
+    assert m.main(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "FR-05 detached-signature" in lines[1] and "exact payload" in lines[1]
+    assert "Outside scope  device validation" in lines
+    config = Path(args[3])
+    policy = json.loads(config.read_bytes())
+    policy["requirements"]["target_device_validation"] = True
+    policy["target_environment"] = "test-board"
+    config.write_text(json.dumps(policy), encoding="utf-8")
+    assert m.main(args) == 2
+    lines = capsys.readouterr().out.splitlines()
+    assert "FR-11 target-verification" in lines[1]
+    assert "--target" in lines[2] and "--trusted-target-sha256" in lines[2]
+    assert any("PASS FR-05 detached-signature" in line for line in lines)
+    Path(args[1]).write_bytes(b"changed")
+    assert m.main(args) == 1
+    assert "FR-05 detached-signature" in capsys.readouterr().out.splitlines()[1]
+
+
 def test_explicit_mode(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """No implicit upgrade or downgrade between modeling and file verification."""
     args = signed_files(tmp_path)
@@ -179,7 +205,7 @@ def test_explicit_mode(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> No
     capsys.readouterr()
     policy = json.loads(EXAMPLE.read_bytes())
     for field in ("mode", "public_key_sha256", "context_hex"):
-        with pytest.raises(m.DocumentError):
+        with pytest.raises(m.DocumentError, match=rf"detached\.{field}"):
             m.parse_policy(
                 json.dumps(
                     {
@@ -192,7 +218,7 @@ def test_explicit_mode(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> No
             )
     for context in ("x", "00" * 256, "F0", "0"):
         policy["detached"]["context_hex"] = context
-        with pytest.raises(m.DocumentError):
+        with pytest.raises(m.DocumentError, match=r"detached\.context_hex.*lowercase"):
             m.parse_policy(json.dumps(policy).encode())
     del policy["detached"]
     with pytest.raises(m.DocumentError):
@@ -242,6 +268,7 @@ def test_signed_target(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> No
     config.write_bytes(json.dumps(policy).encode())
     doc = run(args, 2, capsys)
     assert doc["detached"]["outcomes"] == {"cryptography": "valid"}
+    assert not any(m["metric"] == "target-verify-p95" for m in doc["measurements"])
     proof = dict(
         schema_version=2,
         profile=policy["profile"],
@@ -274,11 +301,40 @@ def test_signed_target(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> No
         ("outcome", "valid"),
     ):
         target.write_bytes(json.dumps({**proof, field: value}).encode())
-        run(
+        result = run(
             [*args, "--trusted-target-sha256", digest(target.read_bytes())],
             (0 if value == "valid" else 1 if value == "invalid" else 2),
             capsys,
         )
+        observed = [
+            v for v in result["measurements"] if v["metric"] == "target-verify-p95"
+        ]
+        assert [v["value"] for v in observed] == ([1000] if value == "valid" else [])
+    proof.update(
+        schema_version=3,
+        timing_profile={
+            "method_sha256": "1" * 64,
+            "environment_sha256": "2" * 64,
+            "workload_sha256": "3" * 64,
+        },
+    )
+    for context, code in (("", 0), ("ff", 2)):
+        target.write_bytes(json.dumps({**proof, "context_hex": context}).encode())
+        assert (
+            m.main(
+                [
+                    *args,
+                    "--trusted-target-sha256",
+                    digest(target.read_bytes()),
+                    "--output",
+                    "-",
+                ]
+            )
+            == code
+        )
+        assessed = m.parse_evidence(capsys.readouterr().out.encode())
+        assert ("timing_profile" in assessed) == (code == 0)
+    del proof["timing_profile"]
     for name in ("profile", "signature_sha256", "public_key_sha256", "context_hex"):
         del proof[name]
     proof["schema_version"] = 1

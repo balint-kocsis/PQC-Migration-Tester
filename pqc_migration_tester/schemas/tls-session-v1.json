@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sanitized TLS observation v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "service_id", "source"],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "service_id": {"type": "string", "maxLength": 20, "pattern": "^svc-[0-9a-f]{16}$"},
+    "source": {"enum": ["session", "configuration"]},
+    "handshake": {"enum": ["success", "failed", "incomplete"]},
+    "protocol": {"type": "string", "maxLength": 16, "pattern": "^TLSv[0-9]+(?:\\.[0-9]+)?$(?![\\s\\S])"},
+    "negotiated_group": {"type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$(?![\\s\\S])"}
+  }
+}

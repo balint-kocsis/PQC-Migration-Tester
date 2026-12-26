@@ -158,6 +158,107 @@ def test_local_example(
     assert "Detached payload plus raw signature" in streams.err
 
 
+@pytest.mark.parametrize(
+    "reserved,margin",
+    [(493, "0 bytes remaining"), (494, "1 byte excess"), (512, "19 bytes excess")],
+)
+def test_reserved_storage(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], reserved: int, margin: str
+) -> None:
+    """Deduct known metadata once from each applicable budget before assessment."""
+    examples = RESOURCE_DIR / "examples"
+    payload = examples / "sample.bin"
+    config = tmp_path / "model.json"
+    policy = json.loads((examples / "local-5120.json").read_bytes())
+    limits = policy["constraints"]
+    limits["max_signature_bytes"] -= reserved
+    limits["serialized_artifact"]["max_bytes"] -= reserved
+    config.write_text(json.dumps(policy), encoding="utf-8")
+    before = digest(payload), digest(config)
+    args = ["assess", str(payload), "--policy", str(config), "--output", "-"]
+    assert m.main(args) == (0 if reserved == 493 else 1)
+    out, err = capsys.readouterr()
+    report = m.parse_evidence(out.encode())
+    lines = err.splitlines()
+    assert "model-only" in lines[0] and "Ed25519 to ML-DSA-87" in lines[0]
+    assert "FR-04 raw-signature" in lines[1] and margin in lines[1]
+    assert lines[2].startswith("Next")
+    assert "Raw public key uses 2592 of 2592 bytes" in err
+    assert "Outside scope  detached signature, device validation" in err
+    assert f"5651 of {6144 - reserved} bytes, {margin}" in err
+    assert before == (digest(payload), digest(config))
+    assert report["artifact"] == {"sha256": before[0], "size_bytes": 1024}
+    assert report["policy_sha256"] == before[1]
+
+
+def test_unknown_container(
+    local: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Keep unknown overhead separate from passing raw storage checks."""
+    config = Path(local[3])
+    policy = json.loads(config.read_bytes())
+    policy["constraints"]["serialized_artifact"] = {
+        "format": "container",
+        "max_bytes": 8192,
+    }
+    config.write_text(json.dumps(policy), encoding="utf-8")
+    assert m.main(local) == 2
+    lines = capsys.readouterr().out.splitlines()
+    assert "FR-04 container" in lines[1] and "unknown" in lines[1]
+    assert "Measure" in lines[2]
+
+
+@pytest.mark.parametrize(
+    "field,value,expected",
+    [
+        ("constraints.max_signature_bytes", "private-value", "integer"),
+        ("constraints.max_public_key_bytes", False, "integer"),
+        ("constraints.max_verify_p95_ms", 0, "greater than 0"),
+        ("constraints.max_verify_p95_ms", -0.5, "greater than 0"),
+        ("constraints.max_signature_bytes", 9007199254740992, "1 to 9007199254740991"),
+        ("constraints.serialized_artifact.max_bytes", -1, "1 to 9007199254740991"),
+        ("constraints.serialized_artifact.format", "private-value", "detached"),
+        ("requirements.negative_tests", "private-value", "boolean"),
+        ("profile", "private-value\x1b", "1 to 96"),
+        ("schema_version", 42, "integer 1 or 2"),
+        ("target_algorithm", "private-value", "ML-DSA-87"),
+        ("legacy_policy.allowed_algorithms", ["private-value"], "Ed25519"),
+        ("constraints.private-name\x1b", "private-value", "unexpected"),
+    ],
+)
+def test_policy_diagnostic(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    field: str,
+    value: object,
+    expected: str,
+) -> None:
+    """Name only trusted schema fields, including when a property is unknown."""
+    examples = RESOURCE_DIR / "examples"
+    policy = json.loads((examples / "local-5120.json").read_bytes())
+    parent = policy
+    *parts, name = field.split(".")
+    for part in parts:
+        parent = parent[part]
+    parent[name] = value
+    config = tmp_path / "private-path"
+    config.write_text(json.dumps(policy), encoding="utf-8")
+    args = [
+        "assess",
+        str(examples / "sample.bin"),
+        "--policy",
+        str(config),
+        "--output",
+        "-",
+    ]
+    with patch.object(m, "_exercise", side_effect=AssertionError):
+        assert m.main(args) == 4
+    out, err = capsys.readouterr()
+    assert not out and expected in err
+    assert field.split(".private")[0] in err
+    assert "private" not in err and "\x1b" not in err and len(err) < 200
+
+
 @pytest.mark.parametrize("proposed", ["Ed25519", "ML-DSA-44"])
 def test_mismatch(proposed: str, capsys: pytest.CaptureFixture[str]) -> None:
     """Prioritize a mismatch over simultaneous allocation failures."""

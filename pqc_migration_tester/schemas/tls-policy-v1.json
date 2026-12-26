@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Single TLS session policy v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "service_id", "required_protocol", "allowed_groups", "require_server_authentication"],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "service_id": {"type": "string", "maxLength": 20, "pattern": "^svc-[0-9a-f]{16}$"},
+    "required_protocol": {"const": "TLSv1.3"},
+    "allowed_groups": {
+      "type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true,
+      "items": {"enum": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"]}
+    },
+    "require_server_authentication": {"type": "boolean"}
+  }
+}

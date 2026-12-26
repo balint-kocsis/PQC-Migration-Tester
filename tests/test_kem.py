@@ -263,6 +263,7 @@ if CLI:
         summary = m.parse_evidence(streams.out.encode())
         assert summary["profile"] == profile and summary["decision"] == "PASS"
         assert "both directions" in streams.err and not summary["measurements"]
+        assert "Timing:" not in streams.err and "Target verify" not in streams.err
         for mutation in (
             "missing",
             "duplicate",
