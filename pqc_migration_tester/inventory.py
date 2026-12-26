@@ -23,6 +23,16 @@ MAX_BLOCKS = 128
 _MAX_DER = 128 * 1024
 
 
+def supports_inventory() -> bool:
+    """Check the decoder's list[TLV] support on a fixed empty DER sequence."""
+    try:
+        asn1.decode_der(list[asn1.TLV], b"\x30\x00")
+    except TypeError:
+        # Older decoders require a class and reject the generic list alias.
+        return False
+    return True
+
+
 class Algorithm(TypedDict):
     """Keep identifiers and bounded public parameters even for unfamiliar keys."""
 
@@ -470,8 +480,46 @@ class Collection:
         )
 
 
+_ACTIONS = {
+    "classical-signature": "Confirm the signing purpose and plan migration with the signer.",
+    "classical-encipherment": "Identify data protected by this key and review its retention period.",
+    "classical-key-agreement": "Check which protocols use this key for key agreement.",
+    "classical-key-role-unconfirmed": "Ask the key owner how this key is used.",
+    "identify-algorithm": "Resolve the OID with the issuer or key owner.",
+    "identify-parameters": "Confirm the algorithm parameters with the key owner.",
+    "incompatible-key-usage": "Check KeyUsage against the algorithm before requesting reissue.",
+    "unexpected-parameters": "Check the encoding with the issuer or key owner.",
+}
+_FILE_ACTIONS = {
+    "malformed": "Re-export the certificate or SPKI as PEM or DER.",
+    "rejected": "Select a regular local file without links.",
+    "unreadable": "Check the file path and read permissions.",
+    "no-public-objects": "Select a public certificate or SPKI.",
+    "limit": "Retry with smaller public exports.",
+}
+
+
+def _label(info: Algorithm) -> str:
+    parts = [info["name"]]
+    if info["name"] == "unknown":
+        parts.append(f"OID {info['oid']}")
+    if "curve" in info:
+        parts.append(info["curve"])
+    elif "curve_oid" in info:
+        parts.append(f"curve OID {info['curve_oid']}")
+    if "key_bits" in info:
+        parts.append(f"{info['key_bits']} bits")
+    return " ".join(parts)
+
+
+def _bounded(rows: list[str], limit: int) -> list[str]:
+    if len(rows) <= limit:
+        return rows
+    return [*rows[:limit], f"  {len(rows) - limit} rows omitted. See Inventory JSON."]
+
+
 def terminal(report: Inventory) -> str:
-    """Summarize coverage and point to each affected file without printing names."""
+    """Summarize validated observations without opening inputs or resolving keys."""
     counts = report["coverage"]
     lines = [
         f"{report['decision']}  discover  {counts['complete_files']}/{counts['files']} files complete",
@@ -479,29 +527,78 @@ def terminal(report: Inventory) -> str:
         f"Review findings {len(report['findings'])}  private blocks skipped {counts['skipped_private']}",
     ]
     if report["limits_reached"]:
-        lines.append("Limit reached: " + ", ".join(report["limits_reached"]))
+        lines.append(
+            "Limit reached: "
+            + ", ".join(report["limits_reached"])
+            + ". Retry with a smaller selection."
+        )
     if counts["empty_directories"]:
         lines.append(
-            f"Directories without immediate files: {counts['empty_directories']}"
+            f"Directories without immediate files: {counts['empty_directories']}. Select public files directly."
         )
-    reviews: dict[str, list[str]] = {}
+    elif not counts["files"] and not report["limits_reached"]:
+        lines.append("Select a local public certificate, SPKI or directory.")
+
+    reviews: dict[tuple[str, str], list[str]] = {}
+    reasons: set[str] = set()
     for finding in report["findings"]:
-        reviews.setdefault(finding["object_sha256"], []).append(
-            f"{finding['role']} {finding['review']}"
+        key = finding["role"], finding["object_sha256"]
+        reviews.setdefault(key, []).append(finding["review"])
+        reasons.add(finding["review"])
+
+    groups: dict[tuple[str, str], set[str]] = {}
+    incomplete: list[str] = []
+    complete: list[str] = []
+    details: list[str] = []
+
+    def record(ref: str, role: str, identity: str, info: Algorithm) -> None:
+        label = _label(info)
+        groups.setdefault((role, label), set()).add(identity)
+        details.append(
+            "  ".join([ref, role, label, *reviews.get((role, identity), [])])
         )
+
     for file in report["files"]:
-        labels = {
-            label
-            for item in file["occurrences"]
-            for label in reviews.get(
-                item["certificate_sha256"] or item["spki_sha256"], []
-            )
-        }
-        lines.append(
-            "  ".join(
-                [file["ref"], file["status"], *sorted(labels), file.get("path", "")]
-            ).rstrip()
-        )
+        row = [file["ref"], file["status"]]
+        if file["status"] != "complete":
+            row.append(_FILE_ACTIONS[file["status"]])
+        if "path" in file:
+            row.append(file["path"])
+        files = complete if file["status"] == "complete" else incomplete
+        files.append("  ".join(row))
+        for item in file["occurrences"]:
+            ref = f"{file['ref']}#{item['block']}"
+            spki = item["spki_sha256"]
+            info = report["public_keys"][spki]
+            cert = item["certificate_sha256"]
+            if cert is None:
+                record(ref, "standalone-key", spki, info)
+            else:
+                record(ref, "subject-key", cert, info)
+                record(
+                    ref,
+                    "issuer-signature",
+                    cert,
+                    report["certificates"][cert]["issuer_signature"],
+                )
+
+    if groups:
+        lines.append("Algorithms by role (distinct certificates or standalone keys)")
+        algorithms = [
+            f"  {role}  {label}  x{len(identities)}"
+            for (role, label), identities in groups.items()
+        ]
+        lines.extend(_bounded(algorithms, 24))
+    if incomplete or complete:
+        lines.append("File coverage")
+        lines.extend(_bounded(incomplete + complete, 24))
+    if details:
+        lines.append("File#block  role  algorithm  review")
+        lines.extend(_bounded(details, 48))
+    if reasons:
+        lines.append("Next actions")
+        for reason in sorted(reasons):
+            lines.append(f"  {reason}  {_ACTIONS[reason]}")
     lines.append(
         "Coverage only. Usage, negotiation, trust and readiness are unverified."
     )

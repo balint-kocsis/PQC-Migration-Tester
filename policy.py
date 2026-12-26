@@ -98,10 +98,19 @@ class PolicyDocument(TypedDict):
     legacy_policy: LegacyPolicy
 
 
+class TimingProfile(TypedDict):
+    """Bind the device procedure, workload and configuration by trusted digest."""
+
+    method_sha256: str
+    workload_sha256: str
+    environment_sha256: str
+
+
 class TargetEvidence(TypedDict):
     """Describe an authenticated target verification result."""
 
-    schema_version: Literal[1, 2]
+    schema_version: Literal[1, 2, 3]
+    timing_profile: NotRequired[TimingProfile]
     signature_sha256: NotRequired[str]
     public_key_sha256: NotRequired[str]
     context_hex: NotRequired[str]
@@ -123,6 +132,8 @@ class Assessment:
     findings: tuple[Finding, ...]
     limitations: tuple[str, ...]
     detached: DetachedEvidence | None = None
+    target_p95_ns: int | None = None
+    timing_profile: TimingProfile | None = None
 
 
 # FIPS 204 Table 2, followed by canonical RFC 9881 SPKI sizes (DER, LF PEM).
@@ -477,13 +488,16 @@ def _target_matches(
     external: TargetEvidence, policy: PolicyDocument, detached: DetachedEvidence | None
 ) -> bool:
     if policy.get("assessment_mode") != "detached":
-        return external["schema_version"] == 1
+        return (
+            external["schema_version"] in (1, 3) and "signature_sha256" not in external
+        )
     return (
         detached is not None
-        and external["schema_version"] == 2
+        and external["schema_version"] in (2, 3)
         and external.get("profile") == policy["profile"]
         and external.get("signature_sha256") == detached["signature_sha256"]
         and external.get("public_key_sha256") == detached["public_key_sha256"]
+        and detached["public_key_sha256"] == policy["detached"]["public_key_sha256"]
         and external.get("context_hex") == detached["context_hex"]
     )
 
@@ -546,6 +560,8 @@ def evaluate(
 
     origin: EvidenceOrigin
     p95: int | None
+    target_p95_ns = None
+    timing_profile = None
     if requirements["target_device_validation"]:
         p95 = None
         origin, scope = "external", "target"
@@ -563,6 +579,9 @@ def evaluate(
             detail = f"Bound target verification returned {external['outcome']}."
             if status == "PASS":
                 p95 = external.get("verify_p95_ns")
+                if type(p95) is int and p95 > 0:
+                    target_p95_ns = p95
+                    timing_profile = external.get("timing_profile")
         else:
             status, detail = (
                 "INCONCLUSIVE",
@@ -573,7 +592,7 @@ def evaluate(
         )
     else:
         p95 = current.local_verify_p95(target)
-        origin, scope = "measured", "local in-process"
+        origin, scope = "measured", "local synthetic 1 KiB in-process"
     maximum = policy["constraints"]["max_verify_p95_ms"]
     if type(p95) is not int or p95 <= 0:
         status, detail = "INCONCLUSIVE", f"Compatible {scope} verification p95 missing."
@@ -587,5 +606,10 @@ def evaluate(
         if f["status"] == "INCONCLUSIVE"
     )
     return Assessment(
-        decision_for(findings), tuple(findings), tuple(limitations), detached
+        decision_for(findings),
+        tuple(findings),
+        tuple(limitations),
+        detached,
+        target_p95_ns,
+        timing_profile,
     )

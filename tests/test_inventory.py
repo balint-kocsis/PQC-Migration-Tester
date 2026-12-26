@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat import asn1
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives import serialization as ser
@@ -206,6 +207,28 @@ def test_mixed_collection(
         "standalone-key",
     }
     assert any(f["review"] == "identify-algorithm" for f in result["findings"])
+    with (
+        patch("builtins.open", reject),
+        patch("io.open", reject),
+        patch.object(m, "_read", reject),
+        patch.object(asn1, "decode_der", reject),
+        patch.object(ser, "load_der_public_key", reject),
+        patch.object(x509, "load_der_x509_certificate", reject),
+        patch.object(m, "CryptographyProvider", reject),
+        patch.object(m, "OpenSSLProvider", reject),
+    ):
+        summary = inv.terminal(result)
+    assert "subject-key  EC-PUBLIC-KEY secp256r1 256 bits  x2" in summary
+    assert "issuer-signature  ED25519  x1" in summary
+    assert "issuer-signature  RSASSA-PSS  x1" in summary
+    assert "standalone-key  EC-PUBLIC-KEY secp256r1 256 bits  x1" in summary
+    assert "standalone-key  unknown OID 1.3.101.99  x1" in summary
+    assert "F002#2" not in summary
+    assert "F002#3  issuer-signature  RSASSA-PSS  classical-signature" in summary
+    for ref in ("F001#1", "F002#1", "F002#3", "F002#4", "F003#1", "F004#1"):
+        assert ref in summary
+    assert summary.count("Confirm the signing purpose") == 1
+    assert "identify-algorithm  Resolve the OID" in summary
     shown = discover(capsys, folder, show=True)
     for path, record in zip(sorted(before), shown["files"], strict=True):
         assert record.pop("path") == str(path)
@@ -224,6 +247,9 @@ def test_mixed_collection(
     }
     assert [f["status"] for f in partial["files"][-2:]] == ["malformed", "unreadable"]
     assert partial["findings"] == result["findings"]
+    assert "F006  unreadable  Check the file" in inv.terminal(partial)
+    assert discover(capsys, *sorted(before)) == result
+    assert partial["decision"] == "INCONCLUSIVE"
     reject.assert_not_called()
 
 
@@ -248,6 +274,9 @@ def test_pq_roles(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
             assert any(
                 f["review"] == "incompatible-key-usage" for f in report["findings"]
             ) == (signing != (key is dsa))
+            assert ("Check KeyUsage" in inv.terminal(report)) == (
+                signing != (key is dsa)
+            )
 
 
 def test_unknown_issuer_and_parameters(
@@ -277,6 +306,8 @@ def test_unknown_issuer_and_parameters(
         == "1.3.101.99"
     )
     assert report["public_keys"][digest(unexpected)]["parameters"] == "null"
+    assert "issuer-signature  unknown OID 1.3.101.99" in inv.terminal(report)
+    assert "unexpected-parameters  Check" in inv.terminal(report)
     assert {(f["role"], f["review"]) for f in report["findings"]} == {
         ("issuer-signature", "identify-algorithm"),
         ("standalone-key", "unexpected-parameters"),
@@ -287,7 +318,7 @@ def test_incomplete(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Unusable selections and partial bundles cannot produce a complete inventory."""
-    discover(capsys, code=2)
+    assert "Select" in inv.terminal(discover(capsys, code=2))
     discover(capsys, tmp_path, code=2)
     key = (
         ed25519.Ed25519PrivateKey.generate()
@@ -402,3 +433,71 @@ def test_inventory_contract(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     assert m.main(["discover", missing, "--output", missing]) == 4
     assert not Path(missing).exists()
     assert path.read_bytes() == data
+
+
+def test_summary_limit(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Keep every JSON occurrence even when the terminal omits repeated rows."""
+    key = rsa.generate_private_key(65537, 2048).public_key()
+    path = tmp_path / "hidden-name.pem"
+    path.write_bytes(key.public_bytes(ser.Encoding.PEM, SPKI) * inv.MAX_BLOCKS)
+    report = discover(capsys, path)
+    assert len(report["files"][0]["occurrences"]) == inv.MAX_BLOCKS
+    summary = inv.terminal(report)
+    assert "standalone-key  RSA 2048 bits  x1" in summary
+    assert "80 rows omitted" in summary
+    assert summary.count("F001#") == 48
+    assert "F001#48 " in summary and "F001#49 " not in summary
+    assert len(summary.splitlines()) < 64
+
+    path.write_bytes(key.public_bytes(ser.Encoding.PEM, SPKI))
+    partial = discover(capsys, *([path] * 25), tmp_path / "missing", code=2)
+    summary = inv.terminal(partial)
+    assert "F026  unreadable" in summary and "2 rows omitted" in summary
+    assert len(partial["files"]) == 26
+
+
+def test_unsupported_key(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Keep recognized but unsupported public parameters separate from API errors."""
+    path = tmp_path / "hidden-name.der"
+    key = ec.generate_private_key(ec.SECP256R1()).public_key()
+    path.write_bytes(key.public_bytes(ser.Encoding.DER, SPKI))
+    with patch.object(
+        ser, "load_der_public_key", side_effect=UnsupportedAlgorithm("test")
+    ):
+        report = discover(capsys, path)
+    summary = inv.terminal(report)
+    assert "curve OID 1.2.840.10045.3.1.7" in summary
+    assert "identify-parameters  Confirm" in summary
+    assert "256 bits" not in summary
+
+
+def test_inventory_api(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Model the older decoder accepting classes but rejecting list[TLV]."""
+    path = tmp_path / "hidden-name.der"
+    path.write_bytes(
+        ed25519.Ed25519PrivateKey.generate()
+        .public_key()
+        .public_bytes(ser.Encoding.DER, SPKI)
+    )
+    decode = asn1.decode_der
+
+    def older_decoder(cls: type[object], data: bytes) -> object:
+        if cls == list[asn1.TLV]:
+            raise TypeError("argument 'class': 'GenericAlias' object (sensitive)")
+        return decode(cls, data)
+
+    with monkeypatch.context() as mod:
+        mod.setattr(asn1, "decode_der", older_decoder)
+        assert m.main(["discover", str(path), "--output", "-"]) == 3
+        out, err = capsys.readouterr()
+        assert not out and "cryptography==51.0.1" in err and "Reinstall" in err
+        assert "hidden-name" not in err and "sensitive" not in err
+        assert m.main(["doctor"]) == 0
+        assert "inventory" not in capsys.readouterr().out.lower()
+    with patch.object(inv, "_key", side_effect=TypeError("unrelated")):
+        with pytest.raises(TypeError, match="unrelated"):
+            m.main(["discover", str(path)])
+    path.write_bytes(b"malformed")
+    assert discover(capsys, path, code=2)["files"][0]["status"] == "malformed"

@@ -1,0 +1,297 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/balint-kocsis/PQC-Migration-Tester/schemas/evidence-v3.json",
+  "title": "Migration evidence v3",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "timing_profile",
+    "target_sha256",
+    "target_environment",
+    "command",
+    "tool_version",
+    "assessment_mode",
+    "run_id",
+    "artifact",
+    "policy_sha256",
+    "baseline_sha256",
+    "environment",
+    "providers",
+    "tests",
+    "measurements",
+    "findings",
+    "limitations",
+    "decision"
+  ],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 3},
+    "timing_profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method_sha256", "workload_sha256", "environment_sha256"],
+      "properties": {
+        "method_sha256": {"$ref": "#/$defs/sha256"},
+        "workload_sha256": {"$ref": "#/$defs/sha256"},
+        "environment_sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "tool_version": {"$ref": "#/$defs/identifier"},
+    "assessment_mode": {"enum": ["model-only", "detached", null]},
+    "detached": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "context_hex", "authorized_key_sha256", "public_key_sha256", "signature_sha256", "outcomes"],
+      "properties": {
+        "mode": {"const": "pure"},
+        "context_hex": {"type": "string", "maxLength": 510, "pattern": "^([0-9a-f]{2})*$(?![\\s\\S])"},
+        "authorized_key_sha256": {"$ref": "#/$defs/sha256"},
+        "public_key_sha256": {"anyOf": [{"$ref": "#/$defs/sha256"}, {"type": "null"}]},
+        "signature_sha256": {"anyOf": [{"$ref": "#/$defs/sha256"}, {"type": "null"}]},
+        "outcomes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cryptography": {"$ref": "#/$defs/outcome"},
+            "openssl": {"$ref": "#/$defs/outcome"}
+          }
+        }
+      }
+    },
+    "command": {"const": "assess"},
+    "algorithm": {"$ref": "#/$defs/algorithm"},
+    "candidate": {"$ref": "#/$defs/algorithm"},
+    "source_algorithm": {"enum": ["Ed25519", "ECDSA-P256"]},
+    "profile": {"$ref": "#/$defs/identifier"},
+    "current_sha256": {"$ref": "#/$defs/sha256"},
+    "target_sha256": {"$ref": "#/$defs/sha256"},
+    "target_environment": {"$ref": "#/$defs/identifier"},
+    "benchmark_method": {"const": "in-process-api"},
+    "run_id": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+    },
+    "artifact": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sha256", "size_bytes"],
+          "properties": {
+            "sha256": {"$ref": "#/$defs/sha256"},
+            "size_bytes": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+          }
+        },
+        {"type": "null"}
+      ]
+    },
+    "policy_sha256": {"anyOf": [{"$ref": "#/$defs/sha256"}, {"type": "null"}]},
+    "baseline_sha256": {"anyOf": [{"$ref": "#/$defs/sha256"}, {"type": "null"}]},
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["os", "architecture", "python_version"],
+      "properties": {
+        "os": {"$ref": "#/$defs/short_text"},
+        "architecture": {"$ref": "#/$defs/short_text"},
+        "cpu": {"$ref": "#/$defs/short_text"},
+        "cryptography_path": {"$ref": "#/$defs/long_text"},
+        "openssl_path": {"$ref": "#/$defs/long_text"},
+        "python_version": {"$ref": "#/$defs/short_text"}
+      }
+    },
+    "providers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "provider_id",
+          "version",
+          "backend",
+          "backend_version",
+          "capabilities"
+        ],
+        "properties": {
+          "provider_id": {"$ref": "#/$defs/identifier"},
+          "version": {"$ref": "#/$defs/short_text"},
+          "backend": {"$ref": "#/$defs/short_text"},
+          "backend_version": {"$ref": "#/$defs/short_text"},
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["algorithm", "mode", "supports_context"],
+              "properties": {
+                "algorithm": {"$ref": "#/$defs/algorithm"},
+                "mode": {"$ref": "#/$defs/identifier"},
+                "supports_context": {"type": "boolean"}
+              }
+            },
+            "maxItems": 32
+          }
+        }
+      },
+      "maxItems": 32
+    },
+    "tests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "test_id",
+          "algorithm",
+          "mode",
+          "context_hex",
+          "signer_provider_id",
+          "verifier_provider_id",
+          "vector",
+          "expected",
+          "observed"
+        ],
+        "properties": {
+          "test_id": {"$ref": "#/$defs/identifier"},
+          "algorithm": {"$ref": "#/$defs/algorithm"},
+          "mode": {"$ref": "#/$defs/identifier"},
+          "context_hex": {
+            "type": "string",
+            "maxLength": 510,
+            "pattern": "^([0-9a-f]{2})*$(?![\\s\\S])"
+          },
+          "signer_provider_id": {"anyOf": [{"$ref": "#/$defs/identifier"}, {"type": "null"}]},
+          "verifier_provider_id": {"$ref": "#/$defs/identifier"},
+          "vector": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["source", "revision", "sha256"],
+                "properties": {
+                  "source": {"$ref": "#/$defs/reference_text"},
+                  "revision": {"$ref": "#/$defs/short_text"},
+                  "sha256": {"$ref": "#/$defs/sha256"}
+                }
+              },
+              {"type": "null"}
+            ]
+          },
+          "expected": {"$ref": "#/$defs/outcome"},
+          "observed": {"$ref": "#/$defs/outcome"}
+        }
+      },
+      "maxItems": 4096
+    },
+    "measurements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["metric", "value", "unit", "origin"],
+        "properties": {
+          "metric": {"$ref": "#/$defs/identifier"},
+          "value": {"type": "number", "minimum": 0, "maximum": 9007199254740991},
+          "unit": {"enum": ["bytes", "ms", "ns", "count"]},
+          "origin": {"$ref": "#/$defs/origin"}
+        }
+      },
+      "maxItems": 1024
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "finding_id",
+          "requirement_id",
+          "severity",
+          "status",
+          "origin",
+          "observation"
+        ],
+        "properties": {
+          "finding_id": {"$ref": "#/$defs/identifier"},
+          "requirement_id": {
+            "type": "string",
+            "pattern": "^(FR-(0[1-9]|1[0-2])|SEC-(0[1-9]|1[0-2])|AC-(0[1-9]|10))$(?![\\s\\S])"
+          },
+          "severity": {"enum": ["critical", "high", "medium", "low", "informational"]},
+          "status": {"$ref": "#/$defs/decision"},
+          "origin": {"$ref": "#/$defs/origin"},
+          "reference": {"$ref": "#/$defs/short_text"},
+          "impact": {"$ref": "#/$defs/long_text"},
+          "remediation": {"$ref": "#/$defs/long_text"},
+          "verification": {"$ref": "#/$defs/long_text"},
+          "observation": {"$ref": "#/$defs/long_text"}
+        }
+      },
+      "maxItems": 1024
+    },
+    "limitations": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/long_text"},
+      "maxItems": 128
+    },
+    "decision": {"$ref": "#/$defs/decision"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"command": {"const": "assess"}}},
+      "then": {
+        "required": ["algorithm", "candidate", "profile", "source_algorithm"],
+        "properties": {
+          "artifact": {"type": "object"},
+          "policy_sha256": {"type": "string"},
+          "assessment_mode": {"type": "string"}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"command": {"const": "assess"}, "assessment_mode": {"const": "detached"}}},
+      "then": {"required": ["detached"]},
+      "else": {"not": {"required": ["detached"]}}
+    }
+  ],
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$(?![\\s\\S])"
+    },
+    "sha256": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "algorithm": {
+      "enum": ["Ed25519", "ECDSA-P256", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]
+    },
+    "decision": {"enum": ["PASS", "BLOCKED", "INCONCLUSIVE", "ERROR"]},
+    "origin": {"enum": ["measured", "standardized", "calculated", "external"]},
+    "outcome": {"enum": ["valid", "invalid", "error", "unsupported"]},
+    "short_text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$(?![\\s\\S])"
+    },
+    "reference_text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$(?![\\s\\S])"
+    },
+    "long_text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$(?![\\s\\S])"
+    }
+  }
+}

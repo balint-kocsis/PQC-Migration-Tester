@@ -76,6 +76,10 @@ def test_reject_malformed_schema(
         (b'"max_verify_p95_ms": 5.0', b'"max_verify_p95_ms": NaN'),
         (b'"max_verify_p95_ms": 5.0', b'"max_verify_p95_ms": Infinity'),
         (b'"max_verify_p95_ms": 5.0', b'"max_verify_p95_ms": 1e9999'),
+        (
+            b'"max_verify_p95_ms": 5.0',
+            b'"max_verify_p95_ms": 0e999999999999999999999999',
+        ),
         (b'"max_verify_p95_ms": 5.0', b'"max_verify_p95_us": 5.0'),
         (b'"max_verify_p95_ms": 5.0', b'"max_verify_p95_ms": 0'),
         (b'"ML-DSA-65"', b'"Dilithium3"'),

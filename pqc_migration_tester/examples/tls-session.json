@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "service_id": "svc-0000000000000001",
+  "source": "session",
+  "handshake": "success",
+  "protocol": "TLSv1.3",
+  "negotiated_group": "X25519MLKEM768"
+}

@@ -13,9 +13,9 @@ import sysconfig
 import tempfile
 import uuid
 from dataclasses import dataclass, replace
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from functools import cache
-from itertools import islice
+from itertools import islice, pairwise
 from pathlib import Path
 from typing import Literal, Never, NotRequired, TypedDict, cast, get_args
 
@@ -34,13 +34,14 @@ from policy import (
     LegacyEvidence,
     PolicyDocument,
     TargetEvidence,
+    TimingProfile,
     decision_for,
     detached_finding,
     evaluate,
     legacy_authorization,
     make_finding,
 )
-from pqc_migration_tester import RESOURCE_DIR, __version__, inventory, kem
+from pqc_migration_tester import RESOURCE_DIR, __version__, inventory, kem, tls
 from providers import (
     Algorithm,
     CryptographyProvider,
@@ -107,7 +108,8 @@ class Finding(TypedDict):
 class EvidenceReport(TypedDict):
     """Represent historical and current evidence without payload or key bytes."""
 
-    schema_version: Literal[1, 2]
+    schema_version: Literal[1, 2, 3]
+    timing_profile: NotRequired[TimingProfile]
     tool_version: NotRequired[str]
     assessment_mode: NotRequired[AssessmentMode | None]
     detached: NotRequired[DetachedEvidence]
@@ -157,6 +159,11 @@ def parse_kem(data: bytes) -> kem.Report:
     return cast(kem.Report, _parse(data, "kem"))
 
 
+def parse_tls_report(data: bytes) -> tls.Report:
+    """Validate a single-session assessment separately from artifact evidence."""
+    return cast(tls.Report, _parse(data, "tls-report"))
+
+
 @cache
 def _validator(path: Path) -> Validator:
     with path.open(encoding="utf-8") as schema_file:
@@ -191,14 +198,77 @@ def _bounded_integer(token: str) -> int:
 def _policy_number(token: str) -> float:
     # Never round a policy limit up to an otherwise failing observation.
     number = _finite_number(token)
-    if len(token) > 64 or number <= 0 or Decimal(token) != Decimal(str(number)):
+    # Leave range checks to the schema so errors identify the affected field.
+    if len(token) > 64 or Decimal(token) != Decimal(str(number)):
         raise ValueError
     return number
 
 
+def _policy_error(error: ValidationError) -> str:
+    """Use only the bundled schema for displayed names, choices and limits."""
+    fields = [
+        name
+        for keyword, name in pairwise(error.absolute_schema_path)
+        if keyword == "properties" and isinstance(name, str)
+    ]
+    required, instance = error.validator_value, error.instance
+    if (
+        error.validator == "required"
+        and isinstance(required, list)
+        and isinstance(instance, dict)
+    ):
+        missing = next(key for key in required if key not in instance)
+        return f"Policy field {'.'.join([*fields, missing])} is required."
+    if error.validator == "not":
+        return "Policy field detached is only allowed with assessment_mode detached."
+    field = ".".join(fields) or "root"
+    if error.validator == "additionalProperties":
+        return (
+            f"Policy {field} contains an unexpected field. Use only documented fields."
+        )
+
+    rule = error.schema
+    expected = "a valid value"
+    if field == "schema_version":
+        expected = "integer 1 or 2"
+    elif isinstance(rule, dict):
+        if "enum" in rule:
+            expected = "one of " + ", ".join(rule["enum"])
+        elif "const" in rule:
+            expected = json.dumps(rule["const"])
+        elif "minimum" in rule:
+            expected = f"integer from {rule['minimum']} to {rule['maximum']}"
+        elif "exclusiveMinimum" in rule:
+            expected = f"number greater than {rule['exclusiveMinimum']} and at most {rule['maximum']}"
+        elif field.endswith("_sha256"):
+            expected = "a string of 64 lowercase hexadecimal digits"
+        elif field == "detached.context_hex":
+            expected = "0 to 255 bytes as lowercase hexadecimal pairs in a string"
+        elif "pattern" in rule:
+            expected = (
+                "a string of 1 to 96 ASCII letters, digits, dots, underscores or "
+                "hyphens starting with a letter or digit"
+            )
+        elif rule.get("type") == "array":
+            expected = "an array of up to two distinct classical algorithms"
+        else:
+            expected = rule.get("type", expected)
+    return f"Policy field {field} expects {expected}."
+
+
 def _parse(
     data: bytes,
-    schema: Literal["policy", "evidence", "target", "inventory", "kem", "comparison"],
+    schema: Literal[
+        "policy",
+        "evidence",
+        "target",
+        "inventory",
+        "kem",
+        "comparison",
+        "tls-policy",
+        "tls-session",
+        "tls-report",
+    ],
 ) -> object:
     if type(data) is not bytes or len(data) > MAX_DOCUMENT_BYTES:
         raise DocumentError("JSON document exceeds the byte limit")
@@ -210,7 +280,7 @@ def _parse(
             parse_float=_policy_number if schema == "policy" else _finite_number,
             parse_int=_bounded_integer,
         )
-    except (ValueError, RecursionError):
+    except (ValueError, RecursionError, InvalidOperation):
         raise DocumentError("Invalid UTF-8 JSON document") from None
     if not isinstance(document, dict):
         raise DocumentError("JSON document must be an object")
@@ -219,14 +289,22 @@ def _parse(
             "kem" if document.get("operation") == "key-establishment" else "evidence"
         )
     try:
-        version = (
-            2
-            if schema not in ("inventory", "kem")
+        version = 1
+        if schema in ("target", "evidence") and document.get("schema_version") == 3:
+            version = 3
+        elif (
+            schema in ("target", "evidence", "policy")
             and document.get("schema_version") == 2
-            else 1
-        )
+        ):
+            version = 2
         _validator(_SCHEMA_DIRECTORY / f"{schema}-v{version}.json").validate(document)
-    except ValidationError:
+    except ValidationError as error:
+        if schema == "policy":
+            raise DocumentError(_policy_error(error)) from None
+        if schema in ("tls-policy", "tls-session"):
+            raise DocumentError(
+                f"Expected a single {schema} v1 JSON object. Check required fields and types."
+            ) from None
         raise DocumentError("JSON document violates its schema") from None
     return document
 
@@ -405,9 +483,13 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
         ),
         (
             "discover",
-            "Inventory selected local certificates and SPKI keys without recursion.",
+            "Summarize selected certificates and SPKI keys by role and algorithm. "
+            "Review file and block findings and next actions. PASS covers inventory only.",
         ),
-        ("assess", "Assess a payload against an operator-authorized migration policy."),
+        (
+            "assess",
+            "Model storage, verify a detached ML-DSA signature or assess one recorded TLS session offline.",
+        ),
         (
             "interoperability",
             "Test signatures or ML-KEM in both directions with the two adapters.",
@@ -435,12 +517,14 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
                 "inputs",
                 nargs="*",
                 metavar="PATH",
-                help="Local PEM or DER file, or directory of immediate files.",
+                help="One or more local PEM bundles, single DER objects or directories "
+                "of immediate files. No recursion. Omitting PATH selects nothing.",
             )
             sub.add_argument(
                 "--show-paths",
                 action="store_true",
-                help="Include local paths in the terminal and inventory JSON.",
+                help="Include local paths in the terminal and inventory JSON. "
+                "The default shows only opaque file references.",
             )
         if name == "doctor":
             sub.add_argument(
@@ -466,9 +550,19 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
                 help="Use the packaged 1 KiB sample and a local ML-DSA-87 policy. The number is the detached signature slot in bytes.",
             )
             sub.add_argument(
+                "--service-evidence",
+                type=Path,
+                help="Sanitized TLS session v1 JSON. Requires a reviewed TLS policy. No connections or provider probes.",
+            )
+            sub.add_argument(
+                "--trusted-service-sha256",
+                help="Independently authenticated lowercase SHA-256 of the exact session JSON.",
+            )
+            sub.add_argument(
                 "--policy",
                 type=Path,
-                help="Authorized v1 model-only or v2 assessment policy JSON.",
+                help="Authorized TLS v1, artifact v1 model-only or v2 model-only/detached policy JSON. "
+                "Set usable byte limits after reserving metadata.",
             )
             sub.add_argument(
                 "--algorithm",
@@ -478,7 +572,8 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
             sub.add_argument(
                 "--public-key",
                 type=Path,
-                help="Canonical ML-DSA DER SPKI pinned by the detached policy.",
+                help="Canonical ML-DSA DER SPKI independently pinned by the detached policy. "
+                "Supply with --signature.",
             )
             sub.add_argument(
                 "--signature",
@@ -491,7 +586,11 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
             sub.add_argument(
                 "--legacy-signature", type=Path, help="Detached legacy signature."
             )
-            sub.add_argument("--target", type=Path, help="Target verification JSON.")
+            sub.add_argument(
+                "--target",
+                type=Path,
+                help="Target verification JSON (v1/v2 or v3 with a timing profile for device comparisons).",
+            )
             sub.add_argument(
                 "--trusted-target-sha256",
                 help="Independently authenticated target report digest.",
@@ -532,6 +631,27 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
     if args.command == "interoperability" and len(set(args.providers)) != 2:
         raise DocumentError("Select two distinct provider interfaces.")
     if args.command == "assess":
+        if args.service_evidence:
+            if not args.policy or any(
+                (
+                    args.artifact,
+                    args.example,
+                    args.algorithm,
+                    args.public_key,
+                    args.signature,
+                    args.legacy_key,
+                    args.legacy_signature,
+                    args.target,
+                    args.trusted_target_sha256,
+                    args.openssl,
+                )
+            ):
+                raise DocumentError(
+                    "Use --service-evidence with --policy and no artifact or provider options."
+                )
+            return args
+        if args.trusted_service_sha256:
+            raise DocumentError("Supply --service-evidence with its digest.")
         if args.example:
             if any(
                 (
@@ -556,7 +676,7 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
                 raise FileNotFoundError("Missing packaged example")
         elif not args.artifact or not args.policy:
             raise DocumentError(
-                "Supply both artifact and --policy, or choose --example."
+                "Supply an artifact or --service-evidence with --policy, or choose --example."
             )
         if bool(args.legacy_key) != bool(args.legacy_signature):
             raise DocumentError("Supply both legacy key and signature.")
@@ -677,6 +797,13 @@ def _discover(args: argparse.Namespace) -> int:
         if any(Path(name).absolute() == destination for name in args.inputs):
             raise DocumentError("Choose a report path separate from discovery inputs.")
     _validate_paths(args)
+    if args.inputs and not inventory.supports_inventory():
+        print(
+            "Inventory requires the cryptography==51.0.1 ASN.1 API. "
+            "Reinstall the locked requirements in a clean environment and retry discover.",
+            file=sys.stderr,
+        )
+        return 3
     collection = inventory.Collection()
     remaining = inventory.MAX_TOTAL_BYTES
     entries = inventory.MAX_FILES
@@ -763,7 +890,7 @@ def _discover(args: argparse.Namespace) -> int:
         summary.limits.add("output")
         result = summary.report()
         data = encode(result)
-    parse_inventory(data)
+    result = parse_inventory(data)
     _emit(args.output, data, inventory.terminal(result))
     return _EXIT[result["decision"]]
 
@@ -1174,6 +1301,18 @@ def _assessment(args: argparse.Namespace, report: EvidenceReport) -> None:
     report["findings"].extend(result.findings)
     if result.detached is not None:
         report["detached"] = result.detached
+    if result.target_p95_ns is not None:
+        report["measurements"].append(
+            Measurement(
+                metric="target-verify-p95",
+                value=result.target_p95_ns,
+                unit="ns",
+                origin="external",
+            )
+        )
+        if result.timing_profile is not None:
+            report["schema_version"] = 3
+            report["timing_profile"] = result.timing_profile
     report["limitations"].extend(result.limitations)
 
 
@@ -1448,6 +1587,7 @@ def _compare(args: argparse.Namespace, report: EvidenceReport) -> None:
                 reason,
             )
         )
+        _target_timing(report, old, new, compatible=False)
         return
     baseline, current = _snapshot(old), _snapshot(new)
     diff = r.compare(baseline, current)
@@ -1491,6 +1631,7 @@ def _compare(args: argparse.Namespace, report: EvidenceReport) -> None:
     _functional_findings(findings, old, new, diff, checks, coverage_issue)
     _capability_findings(findings, old, new, diff)
     _timing_findings(findings, old, new, diff, coverage_issue)
+    _target_timing(report, old, new, compatible=coverage_issue is None)
 
 
 def _functional_findings(
@@ -1600,6 +1741,99 @@ def _capability_findings(
             )
 
 
+def _target_p95(doc: EvidenceReport) -> int | None:
+    """Require one external measurement backed by the bound verification findings."""
+    metrics = [v for v in doc["measurements"] if v["metric"] == "target-verify-p95"]
+    if (
+        len(metrics) != 1
+        or metrics[0]["origin"] != "external"
+        or metrics[0]["unit"] != "ns"
+        or not doc.get("target_sha256")
+        or not doc.get("target_environment")
+    ):
+        return None
+    value = metrics[0]["value"]
+    if type(value) is not int or value <= 0:
+        return None
+    for name, requirement, statuses in (
+        ("target-verification", "FR-11", ("PASS",)),
+        ("verification-p95", "FR-04", ("PASS", "BLOCKED")),
+    ):
+        matches = [f for f in doc["findings"] if f["finding_id"] == name]
+        if (
+            len(matches) != 1
+            or matches[0]["requirement_id"] != requirement
+            or matches[0]["origin"] != "external"
+            or matches[0]["status"] not in statuses
+        ):
+            return None
+    return value
+
+
+def _target_timing(
+    report: EvidenceReport,
+    old: EvidenceReport,
+    new: EvidenceReport,
+    *,
+    compatible: bool,
+) -> None:
+    """Compare authenticated device readings independently of the local benchmark."""
+    if not any(
+        doc.get("command") == "assess"
+        and (
+            "target_sha256" in doc
+            or any(f["finding_id"] == "target-verification" for f in doc["findings"])
+            or any(v["metric"] == "target-verify-p95" for v in doc["measurements"])
+        )
+        for doc in (old, new)
+    ):
+        return
+
+    def reading(label: str, doc: EvidenceReport) -> int | None:
+        value = _target_p95(doc) if doc.get("command") == "assess" else None
+        if value is not None:
+            report["measurements"].append(
+                Measurement(
+                    metric=f"{label}-target-verify-p95",
+                    value=value,
+                    unit="ns",
+                    origin="external",
+                )
+            )
+        return value
+
+    def milliseconds(value: int | None) -> str:
+        return "unavailable" if value is None else f"{Decimal(value) / 1_000_000:f} ms"
+
+    before, after = reading("baseline", old), reading("current", new)
+    status: Decision = "INCONCLUSIVE"
+    if not compatible:
+        delta = "unavailable (report scope or verification coverage differs)"
+    elif before is None or after is None:
+        delta = "unavailable (missing or inconsistent target measurement)"
+    elif "timing_profile" not in old or "timing_profile" not in new:
+        delta = "unavailable (target measurement method or workload unknown)"
+    elif old["timing_profile"] != new["timing_profile"]:
+        changed = ", ".join(
+            field.removesuffix("_sha256")
+            for field, value in sorted(old["timing_profile"].items())
+            if new["timing_profile"].get(field) != value
+        )
+        delta = f"unavailable (target {changed} changed)"
+    else:
+        status = "PASS"
+        delta = f"{Decimal(after - before) / 1_000_000:+f} ms"
+    report["findings"].append(
+        make_finding(
+            "target-timing",
+            "FR-09",
+            status,
+            "calculated",
+            f"Target verify p95  {milliseconds(before)} -> {milliseconds(after)}  delta {delta}.",
+        )
+    )
+
+
 def _timing_findings(
     findings: list[Finding],
     old: EvidenceReport,
@@ -1616,7 +1850,8 @@ def _timing_findings(
             "FR-09",
             "INCONCLUSIVE" if timing_issue else "PASS",
             "calculated",
-            "Timing: " + (timing_issue or "Matching measurement metadata."),
+            "Timing: Local synthetic 1 KiB in-process. "
+            + (timing_issue or "Matching measurement metadata."),
         )
     )
     old_ids = {f["finding_id"] for f in old["findings"]}
@@ -1643,7 +1878,7 @@ def _timing_findings(
                     "FR-09",
                     "PASS",
                     "calculated",
-                    f"{delta.operation} median {delta.median_ns:+g} ns, p95 {delta.p95_ns:+d} ns versus baseline.",
+                    f"Local synthetic 1 KiB in-process {delta.operation} median {delta.median_ns:+g} ns, p95 {delta.p95_ns:+d} ns versus baseline.",
                 )
             )
 
@@ -1731,8 +1966,14 @@ def _enrich(report: EvidenceReport) -> None:
             if algorithm
             else "NIST SP 800-218 v1.1"
         )
-        if name.endswith("verification-p95"):
+        if name == "target-timing" or (
+            name == "verification-p95" and item["origin"] == "external"
+        ):
+            ref = "PQC Migration Tester target verification evidence"
+        elif name == "verification-p95":
             ref = "PQC Migration Tester v1 benchmark protocol"
+        elif name.endswith("-verification-p95"):
+            ref = "Authenticated assessment verification latency finding"
         elif "spki-" in name:
             ref = "RFC 9881 section 4"
         elif req in ("FR-11", "SEC-09"):
@@ -1747,6 +1988,12 @@ def _enrich(report: EvidenceReport) -> None:
                     "Authenticity of the submitted file is unconfirmed.",
                     "Check the authorized DER key, signature, payload and public context.",
                     "Repeat detached verification with the trusted policy and required providers.",
+                )
+            elif name == "target-timing":
+                steps = (
+                    "Device latency change is unknown.",
+                    "Collect authenticated target v3 readings for the same scope.",
+                    "Check the measurement method, workload and environment digests.",
                 )
             elif name.endswith("verification-p95"):
                 steps = (
@@ -1763,6 +2010,24 @@ def _enrich(report: EvidenceReport) -> None:
             item["impact"], item["remediation"], item["verification"] = steps
     report["findings"] = list(unique.values())
     report["decision"] = decision_for(report["findings"])
+
+
+def _assessment_remedy(report: EvidenceReport, lead: Finding) -> str:
+    """Suggest a concrete correction for the decisive non-passing finding."""
+    name = lead["finding_id"]
+    if name == "detached-signature":
+        if report["detached"]["signature_sha256"] is None:
+            return "Supply --public-key and --signature under the independently authorized policy."
+        if lead["status"] == "INCONCLUSIVE":
+            return "Check that every required provider supports the selected ML-DSA profile."
+    if name == "target-verification" and lead["status"] == "INCONCLUSIVE":
+        return "Supply matching --target evidence and its independently authenticated --trusted-target-sha256."
+    return {
+        "raw-signature": "Increase the usable signature slot and check the total after reserving metadata.",
+        "raw-public-key": "Increase the raw public-key budget and check encoded key storage separately.",
+        "payload-and-signature": "Increase the usable total or reduce the payload to leave room for the signature.",
+        "container": "Measure the container layout and metadata before claiming a fit.",
+    }.get(name, lead["remediation"])
 
 
 def _terminal(report: EvidenceReport) -> str:
@@ -1785,10 +2050,13 @@ def _terminal(report: EvidenceReport) -> str:
         if decision == "PASS":
             preferred, action = {
                 "assess": (
-                    "detached-signature"
-                    if report.get("assessment_mode") == "detached"
-                    else "raw-signature",
-                    "Check container overhead and verify on the target device.",
+                    "detached-signature",
+                    "Check release approval and device acceptance before deployment.",
+                )
+                if report.get("assessment_mode") == "detached"
+                else (
+                    "raw-signature",
+                    "Check storage overhead and verify the actual release with a detached policy.",
                 ),
                 "doctor": (
                     "probe-cryptography",
@@ -1809,7 +2077,13 @@ def _terminal(report: EvidenceReport) -> str:
                     f
                     for f in decisive
                     if f["finding_id"]
-                    in ("functional", "capabilities", "timing", "comparison")
+                    in (
+                        "functional",
+                        "capabilities",
+                        "timing",
+                        "target-timing",
+                        "comparison",
+                    )
                 ),
                 decisive[0],
             )
@@ -1817,12 +2091,39 @@ def _terminal(report: EvidenceReport) -> str:
             lead = next(
                 (f for f in decisive if f["finding_id"] == preferred), decisive[0]
             )
-        lines.append(lead["observation"])
+        observation = lead["observation"]
+        if command == "assess":
+            observation = (
+                f"{lead['requirement_id']} {lead['finding_id']}  {observation}"
+            )
+        lines.append(observation)
         if lead["finding_id"] == "kem-comparison":
             action = "Review interface provenance and the key establishment profile."
         if decision != "PASS":
-            action = lead["remediation"]
+            action = (
+                _assessment_remedy(report, lead)
+                if command == "assess"
+                else lead["remediation"]
+            )
         lines.append(f"Next  {action}")
+    if command == "assess":
+        present = {f["finding_id"] for f in report["findings"]}
+        outside = [
+            label
+            for name, label in (
+                ("detached-signature", "detached signature"),
+                ("target-verification", "device validation"),
+            )
+            if name not in present
+        ]
+        if outside:
+            lines.append("Outside scope  " + ", ".join(outside))
+        if not present.intersection({"container", "payload-and-signature"}):
+            lines.append("Total storage  outside scope")
+        if _target_p95(report) is not None and (timing := _timing(report)):
+            lines.append(
+                f"Local synthetic 1 KiB in-process verify p95 {timing.timings[2].p95_ns} ns (reference only)."
+            )
     if report["command"] == "doctor":
         env = report["environment"]
         lines.append(
@@ -1842,12 +2143,15 @@ def _terminal(report: EvidenceReport) -> str:
         if item is lead:
             continue
         if command == "compare" and (
-            item["finding_id"] in ("functional", "capabilities", "timing")
+            item["finding_id"]
+            in ("functional", "capabilities", "timing", "target-timing")
             or item["finding_id"].startswith(("lost-", "gained-"))
         ):
             lines.append(f"{item['status']} {item['observation']}")
             continue
-        if item["status"] != "PASS":
+        if item["status"] != "PASS" and not (
+            command == "assess" and item["requirement_id"] == "FR-04"
+        ):
             group = (
                 item["status"],
                 item["requirement_id"],
@@ -1858,6 +2162,10 @@ def _terminal(report: EvidenceReport) -> str:
                 continue
         if item["status"] != "PASS" or item["finding_id"] in (
             "raw-signature",
+            "raw-public-key",
+            "spki-der",
+            "spki-pem",
+            "target-verification",
             "detached-signature",
             "payload-and-signature",
             "verification-p95",
@@ -1886,12 +2194,42 @@ def _terminal(report: EvidenceReport) -> str:
     )
 
 
+def _service_assessment(args: argparse.Namespace) -> int:
+    """Validate both local inputs before evaluating one recorded negotiation."""
+    mounts = _remote_mounts()
+    for path in (args.service_evidence, args.policy, args.output):
+        if path not in (None, "-"):
+            _require_local(str(path), mounts)
+    _validate_paths(args)
+    policy_bytes = _read(args.policy)
+    policy = cast(tls.Policy, _parse(policy_bytes, "tls-policy"))
+    evidence = _read(args.service_evidence)
+    session = cast(tls.Session, _parse(evidence, "tls-session"))
+    result = tls.evaluate(
+        policy,
+        session,
+        policy_sha256=hashlib.sha256(policy_bytes).hexdigest(),
+        evidence_sha256=hashlib.sha256(evidence).hexdigest(),
+        trusted_pin=args.trusted_service_sha256,
+    )
+    data = json.dumps(result, indent=2).encode("ascii") + b"\n"
+    try:
+        parse_tls_report(data)
+        _emit(args.output, data, tls.terminal(result))
+    except (OSError, ValueError):
+        print("TLS report validation or publication failed.", file=sys.stderr)
+        return 3
+    return _EXIT[result["decision"]]
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run a bounded offline command and return its documented exit code."""
     try:
         args = _arguments(sys.argv[1:] if argv is None else argv)
         if args.command == "discover":
             return _discover(args)
+        if args.command == "assess" and args.service_evidence:
+            return _service_assessment(args)
         _validate_paths(args)
         if getattr(args, "algorithm", None) in get_args(kem.Profile):
             with execution_budget(_RUN_SECONDS):

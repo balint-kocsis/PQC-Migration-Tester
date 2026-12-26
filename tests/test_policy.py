@@ -448,6 +448,20 @@ def test_target_binding(policy: PolicyDocument, current: r.Snapshot) -> None:
             authenticated(**extra)
     del target["verify_p95_ns"]
     assert authenticated() == "INCONCLUSIVE"
+    profile = {
+        "method_sha256": "1" * 64,
+        "workload_sha256": "2" * 64,
+        "environment_sha256": "3" * 64,
+    }
+    for invalid_profile in (
+        {"timing_profile": profile},
+        {"schema_version": 3},
+        {"schema_version": 3, "timing_profile": {"method_sha256": "1" * 64}},
+        {"schema_version": 3, "timing_profile": {**profile, "workload_sha256": ""}},
+        {"schema_version": 3, "timing_profile": profile, "context_hex": ""},
+    ):
+        with pytest.raises(DocumentError):
+            authenticated(verify_p95_ns=1, **invalid_profile)
     policy.pop("target_environment")
     doc = encode(policy)
     assert (

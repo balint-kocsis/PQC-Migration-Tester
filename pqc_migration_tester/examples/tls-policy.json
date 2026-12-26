@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "service_id": "svc-0000000000000001",
+  "required_protocol": "TLSv1.3",
+  "allowed_groups": ["X25519MLKEM768"],
+  "require_server_authentication": false
+}

@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Offline TLS session assessment v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "tool_version", "command", "assessment_mode", "service_id",
+    "policy_sha256", "evidence_sha256", "protocol", "negotiated_group",
+    "server_authentication", "findings", "decision"
+  ],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "tool_version": {"type": "string", "minLength": 1, "maxLength": 96},
+    "command": {"const": "assess"},
+    "assessment_mode": {"const": "tls-session"},
+    "service_id": {"type": "string", "maxLength": 20, "pattern": "^svc-[0-9a-f]{16}$"},
+    "policy_sha256": {"$ref": "#/$defs/digest"},
+    "evidence_sha256": {"$ref": "#/$defs/digest"},
+    "protocol": {"enum": [null, "TLSv1", "TLSv1.0", "TLSv1.1", "TLSv1.2", "TLSv1.3"]},
+    "negotiated_group": {"enum": [
+      null, "X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024",
+      "x25519", "x448", "secp256r1", "secp384r1", "secp521r1",
+      "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192",
+      "MLKEM512", "MLKEM768", "MLKEM1024"
+    ]},
+    "server_authentication": {"enum": ["outside-scope", "unconfirmed"]},
+    "findings": {
+      "type": "array", "minItems": 1, "maxItems": 4,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["finding_id", "requirement_id", "severity", "status", "origin", "observation"],
+        "properties": {
+          "finding_id": {"enum": ["tls-session", "tls-protocol", "tls-group", "tls-server-authentication"]},
+          "requirement_id": {"enum": ["SEC-08", "SEC-09"]},
+          "severity": {"enum": ["critical", "high", "informational"]},
+          "status": {"$ref": "#/$defs/decision"},
+          "origin": {"const": "external"},
+          "observation": {"type": "string", "minLength": 1, "maxLength": 256},
+          "remediation": {"type": "string", "minLength": 1, "maxLength": 256}
+        }
+      }
+    },
+    "decision": {"$ref": "#/$defs/decision"}
+  },
+  "$defs": {
+    "digest": {"type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
+    "decision": {"enum": ["PASS", "BLOCKED", "INCONCLUSIVE"]}
+  }
+}

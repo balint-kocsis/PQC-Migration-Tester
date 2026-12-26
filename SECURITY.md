@@ -18,6 +18,8 @@ ML-KEM runs use disposable recipients only. OpenSSL encapsulation writes its 32-
 
 Discovery reads explicitly selected files and immediate directory entries only. It rejects links, special files, URL and UNC paths, remote Windows drives and recognized Linux network mounts. Verify storage locality independently, especially for virtual filesystems and synchronized folders. No certificate URLs are followed. Use public files only. A skipped private PEM block still passes through the file buffer. Inventory fingerprints can identify assets, and `discover --show-paths` includes local paths in both terminal and JSON output.
 
+For offline TLS assessment, authorize the evidence producer and the mapping of one session to an opaque service identifier. Obtain the exact sanitized record digest independently and check freshness. A pin cannot correct inaccurate source data or an ambiguous service mapping. Protect service identifiers and digests against correlation. Supply no raw logs, addresses, credentials or packet captures. The recorded group establishes no peer identity or server-wide posture.
+
 ## Repository controls
 
 The [default branch rules](https://github.com/balint-kocsis/PQC-Migration-Tester/rules/30562674) require a pull request, resolved review conversations and ten passing checks against the current base branch. These cover the distribution build, secret scan and eight Linux and Windows jobs. The rules block force pushes and branch deletion.

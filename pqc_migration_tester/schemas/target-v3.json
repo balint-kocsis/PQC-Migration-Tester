@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Target validation evidence v3",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "artifact_sha256", "policy_sha256", "environment",
+    "timing_profile",
+    "algorithm", "mode", "outcome"
+  ],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 3},
+    "timing_profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method_sha256", "workload_sha256", "environment_sha256"],
+      "properties": {
+        "method_sha256": {"$ref": "#/$defs/digest"},
+        "workload_sha256": {"$ref": "#/$defs/digest"},
+        "environment_sha256": {"$ref": "#/$defs/digest"}
+      }
+    },
+    "artifact_sha256": {"$ref": "#/$defs/digest"},
+    "policy_sha256": {"$ref": "#/$defs/digest"},
+    "signature_sha256": {"$ref": "#/$defs/digest"},
+    "public_key_sha256": {"$ref": "#/$defs/digest"},
+    "context_hex": {"type": "string", "maxLength": 510, "pattern": "^([0-9a-f]{2})*$(?![\\s\\S])"},
+    "profile": {"type": "string", "maxLength": 96, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$(?![\\s\\S])"},
+    "environment": {
+      "type": "string",
+      "maxLength": 96,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$(?![\\s\\S])"
+    },
+    "algorithm": {"enum": ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]},
+    "mode": {"const": "pure"},
+    "outcome": {"enum": ["valid", "invalid", "error", "unsupported"]},
+    "verify_p95_ns": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+  },
+  "if": {
+    "anyOf": [
+      {"required": ["signature_sha256"]}, {"required": ["public_key_sha256"]},
+      {"required": ["context_hex"]}, {"required": ["profile"]}
+    ]
+  },
+  "then": {"required": ["signature_sha256", "public_key_sha256", "context_hex", "profile"]},
+  "$defs": {
+    "digest": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"}
+  }
+}
