@@ -1,0 +1,6 @@
+mypy
+pip-audit
+pytest
+ruff
+setuptools==84.2.1
+types-jsonschema

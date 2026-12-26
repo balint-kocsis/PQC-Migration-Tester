@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "profile": "synthetic-firmware",
+  "source_algorithm": "Ed25519",
+  "target_algorithm": "ML-DSA-65",
+  "constraints": {
+    "max_signature_bytes": 4096,
+    "max_public_key_bytes": 2048,
+    "max_verify_p95_ms": 5.0
+  },
+  "requirements": {
+    "negative_tests": true,
+    "cross_provider_verification": true,
+    "independent_implementation": true,
+    "legacy_verification": true,
+    "target_device_validation": true
+  },
+  "legacy_policy": {
+    "allowed_algorithms": ["Ed25519"],
+    "allow_new_classical_only_artifacts": false
+  }
+}

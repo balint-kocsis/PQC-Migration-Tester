@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "run_id": "00000000-0000-4000-8000-000000000001",
+  "artifact": null,
+  "policy_sha256": null,
+  "baseline_sha256": null,
+  "environment": {
+    "os": "synthetic",
+    "architecture": "synthetic",
+    "python_version": "synthetic"
+  },
+  "providers": [
+    {
+      "provider_id": "synthetic",
+      "version": "fixture",
+      "backend": "synthetic",
+      "backend_version": "fixture",
+      "capabilities": [
+        {"algorithm": "ML-DSA-87", "mode": "pure", "supports_context": true}
+      ]
+    }
+  ],
+  "tests": [],
+  "measurements": [
+    {
+      "metric": "raw-signature-size",
+      "value": 4627,
+      "unit": "bytes",
+      "origin": "standardized"
+    }
+  ],
+  "findings": [
+    {
+      "finding_id": "PQC-COMPAT-001",
+      "requirement_id": "FR-04",
+      "severity": "high",
+      "status": "BLOCKED",
+      "origin": "calculated",
+      "observation": "The standardized raw signature exceeds the synthetic budget."
+    }
+  ],
+  "limitations": ["Synthetic fixture. No target-device evidence was collected."],
+  "decision": "BLOCKED"
+}

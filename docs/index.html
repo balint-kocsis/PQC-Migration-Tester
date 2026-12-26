@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>PQC Migration Tester · ML-DSA signature migration</title>
+<meta name="description" content="Check ML-DSA storage requirements and explore a local Python CLI for testing digital signature migrations against explicit policies.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230e2c36'/%3E%3Cpath d='M6 17l6 6 14-14' fill='none' stroke='%2374efd5' stroke-width='4'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./site.css">
+<script src="./calculator.js" defer></script>
+</head>
+<body><a href="#main" class="skip">Skip to content</a>
+<header>
+<nav class="wrap" aria-label="Project"><a href="#main" class="brand">
+<svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="#7aebd2" stroke-width="2.4"><path d="M12 4H4v24h8M20 4h8v24h-8"/><path d="m9 16 5 5 9-11"/></g></svg>PQC Migration Tester</a>
+<div class="links"><a href="#example">CLI example</a><a href="#scope">Scope</a><a href="https://github.com/balint-kocsis/PQC-Migration-Tester">GitHub ↗</a>
+</div>
+</nav>
+</header>
+<main id="main" tabindex="-1">
+<section class="hero">
+<div class="wrap split">
+<div class="left">
+<div class="kicker">Python CLI &nbsp; / &nbsp; Pre-release
+</div>
+<h1>Will an ML-DSA signature <em>fit your firmware?</em></h1>
+<p class="intro">A 4 KiB slot falls 531 bytes short for ML-DSA-87. Try a different allocation here, then run the CLI locally to check your migration policy.</p>
+<div class="actions"><a class="btn" href="#example">Run the example ↓</a><a href="https://github.com/balint-kocsis/PQC-Migration-Tester#quick-start">Installation guide ↗</a>
+</div>
+<p class="small">The CLI checks storage limits, verifies detached signatures and compares provider behavior. The calculator uses byte counts only.</p>
+</div>
+<article class="panel" aria-labelledby="calc">
+<div class="row">
+<h2 id="calc">Detached storage</h2>
+<button id="reset" type="button">Reset</button>
+</div>
+<noscript>Enable JavaScript for the calculator. The worked example below is available without it.</noscript>
+<div class="fields">
+<label>Signature profile<select id="alg"><option>ML-DSA-87</option><option>ML-DSA-65</option><option>ML-DSA-44</option><option>Ed25519</option></select>
+</label>
+<label>Slot (bytes)<input id="slot" inputmode="numeric" autocomplete="off" aria-describedby="error" value="4096">
+</label>
+<label>Payload (bytes)<input id="payload" inputmode="numeric" autocomplete="off" aria-describedby="error" value="1024">
+</label>
+<label>Slot overhead (bytes)<input id="extra" inputmode="numeric" autocomplete="off" aria-describedby="error" value="0">
+</label>
+</div>
+<div class="presets" role="group" aria-label="Signature slot in bytes">
+<button data-size="4096">4,096 B</button>
+<button data-size="4626">4,626 B</button>
+<button data-size="4627">4,627 B</button>
+<button data-size="5120">5,120 B</button>
+</div>
+<div role="status" aria-live="polite" aria-atomic="true">
+<p id="error" hidden>Enter whole bytes from 0 to 1000000000, without commas.</p>
+<div class="result" id="result" hidden>
+<div class="row"><span class="status" id="status"></span><span class="amount" id="margin"></span>
+</div>
+<svg class="bar" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="1" class="gap"/><rect id="used" width="0" height="1"/></svg>
+<div class="line"><span>Signature + overhead / slot</span><b id="allocation"></b>
+</div>
+<div class="line"><span>With payload / total budget</span><b id="total"></b>
+</div>
+<div class="line"><span>Raw public key, separate</span><b id="key"></b>
+</div>
+<p id="note"></p>
+</div>
+</div>
+<p class="small">Include any metadata stored in the slot as overhead. The public key has a separate budget. Only byte counts are used. No files are read or uploaded.</p>
+</article>
+</div>
+</section>
+<section class="wrap case" id="example">
+<div>
+<div class="num">01 &nbsp; / &nbsp; Reproduce the result
+</div>
+<h2>One signature, two allocations</h2>
+<p>After <a href="https://github.com/balint-kocsis/PQC-Migration-Tester#quick-start">installing the CLI</a>, run these commands individually. Both examples use the same synthetic 1,024-byte payload and the same ML-DSA-87 profile. The second increases the slot and total budget by 1,024 bytes.</p>
+</div>
+<div>
+<pre><code>pqc-migration-tester doctor
+pqc-migration-tester assess --example local-4096
+pqc-migration-tester assess --example local-5120</code>
+</pre>
+<p class="small">Expect <strong>BLOCKED (exit 1)</strong> for 4,096 B and <strong>PASS (exit 0)</strong> for 5,120 B when all other local checks succeed. The fixed examples run independently of your calculator inputs.</p>
+</div>
+</section>
+<section class="wrap guide" id="scope">
+<div class="num">02 &nbsp; / &nbsp; Read the evidence
+</div>
+<h2>What each command tells you</h2>
+<dl>
+<div><dt>Doctor</dt><dd>Check local provider versions and supported signatures, or select an ML-KEM profile for a self-test.</dd>
+</div>
+<div><dt>Discover</dt><dd>Inventory selected local public certificates and keys. A PASS means the selection was covered. Findings can still require review.</dd>
+</div>
+<div><dt>Assess</dt><dd>Test a proposed move to pure ML-DSA against an explicit policy. A PASS covers the required checks for that policy. Device acceptance needs separate evidence.</dd>
+</div>
+<div><dt>Interoperability</dt><dd>Test signatures or ML-KEM key establishment in both directions across Python and the OpenSSL CLI. Both use OpenSSL, so this pair cannot establish implementation independence.</dd>
+</div>
+<div><dt>Compare</dt><dd>Compare reports using independently authenticated digests. A missing capability can block a migration. Incompatible timing data can leave it inconclusive.</dd>
+</div>
+</dl>
+<p>Use <a href="https://github.com/balint-kocsis/PQC-Migration-Tester#running-the-cli">the CLI reference</a> for commands, evidence requirements and exit codes. These local checks cannot establish TLS compatibility, authentication or bootloader acceptance.</p>
+</section>
+</main>
+<footer class="wrap row"><span>PQC Migration Tester · Pre-release</span>
+<div class="links"><a href="https://github.com/balint-kocsis/PQC-Migration-Tester/blob/main/SECURITY.md">Security policy</a><a href="https://csrc.nist.gov/pubs/fips/204/final">NIST FIPS 204</a><a href="https://github.com/balint-kocsis/PQC-Migration-Tester">Source ↗</a>
+</div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "profile": "local-detached",
+  "source_algorithm": "Ed25519",
+  "target_algorithm": "ML-DSA-87",
+  "constraints": {
+    "max_signature_bytes": 5120,
+    "max_public_key_bytes": 2592,
+    "max_verify_p95_ms": 100,
+    "serialized_artifact": {
+      "format": "detached",
+      "max_bytes": 6144
+    }
+  },
+  "requirements": {
+    "negative_tests": true,
+    "cross_provider_verification": false,
+    "independent_implementation": false,
+    "legacy_verification": false,
+    "target_device_validation": false
+  },
+  "legacy_policy": {
+    "allowed_algorithms": [],
+    "allow_new_classical_only_artifacts": false
+  }
+}
