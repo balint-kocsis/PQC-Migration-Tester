@@ -22,7 +22,7 @@
 <section class="hero">
 <div class="wrap split">
 <div class="left">
-<div class="kicker">Python CLI &nbsp; / &nbsp; Pre-release
+<div class="kicker">Python CLI &nbsp; / &nbsp; <a href="https://github.com/balint-kocsis/PQC-Migration-Tester/releases/tag/v0.1.0-alpha.1">Alpha 0.1.0a1</a>
 </div>
 <h1>Will an ML-DSA signature <em>fit your firmware?</em></h1>
 <p class="intro">A 4 KiB slot falls 531 bytes short for ML-DSA-87. Try a different allocation here, then run the CLI locally to check your migration policy.</p>
@@ -99,7 +99,7 @@ pqc-migration-tester assess --example local-5120</code>
 </div>
 <div><dt>Interoperability</dt><dd>Test signatures or ML-KEM key establishment in both directions across Python and the OpenSSL CLI. Both use OpenSSL, so this pair cannot establish implementation independence.</dd>
 </div>
-<div><dt>Compare</dt><dd>Compare reports using independently authenticated digests. A missing capability can block a migration. Incompatible timing data can leave it inconclusive.</dd>
+<div><dt>Compare</dt><dd>Compare two assessment runs or two interoperability runs with matching scope and independently authenticated digests. Signature comparisons check capabilities and timing. ML-KEM comparisons cover functional outcomes only.</dd>
 </div>
 </dl>
 <p>Use <a href="https://github.com/balint-kocsis/PQC-Migration-Tester#running-the-cli">the CLI reference</a> for commands, evidence requirements and exit codes. These local checks cannot establish TLS compatibility, authentication or bootloader acceptance.</p>
