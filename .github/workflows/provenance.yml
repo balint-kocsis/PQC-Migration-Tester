@@ -1,0 +1,51 @@
+name: Release provenance
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful main push CI run for this exact commit
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  attest:
+    if: github.repository == 'balint-kocsis/PQC-Migration-Tester' && github.ref == 'refs/heads/main' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Fetch only tested distributions from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
+            jq -e '.event == "push" and .head_branch == "main" and .head_sha == env.GITHUB_SHA
+                   and .path == ".github/workflows/ci.yml" and .conclusion == "success"'
+          mkdir dist
+          for name in application-wheel application-source; do
+            gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$name" --dir dist
+          done
+          test "$(find dist -mindepth 1 | wc -l)" -eq 2
+          test -f dist/pqc_migration_tester-0.1.0a1-py3-none-any.whl
+          test -f dist/pqc_migration_tester-0.1.0a1.tar.gz
+          sha256sum dist/*
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+          create-storage-record: false
+      - name: Verify the signed source binding
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for artifact in dist/*; do
+            gh attestation verify "$artifact" --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          done

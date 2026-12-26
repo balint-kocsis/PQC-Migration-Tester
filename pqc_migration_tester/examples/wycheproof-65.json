@@ -1,0 +1,28 @@
+{
+  "schema_version": 2,
+  "assessment_mode": "detached",
+  "profile": "public-vector-example",
+  "source_algorithm": "Ed25519",
+  "target_algorithm": "ML-DSA-65",
+  "detached": {
+    "mode": "pure",
+    "public_key_sha256": "79c1e1be76b51a329f3d04908e7f231842279894f71206967b68eeede3f1795d",
+    "context_hex": "436f6e74657874"
+  },
+  "constraints": {
+    "max_signature_bytes": 4096,
+    "max_public_key_bytes": 2048,
+    "max_verify_p95_ms": 100
+  },
+  "requirements": {
+    "negative_tests": true,
+    "cross_provider_verification": false,
+    "independent_implementation": false,
+    "legacy_verification": false,
+    "target_device_validation": false
+  },
+  "legacy_policy": {
+    "allowed_algorithms": [],
+    "allow_new_classical_only_artifacts": false
+  }
+}

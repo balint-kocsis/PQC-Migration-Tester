@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/balint-kocsis/PQC-Migration-Tester/schemas/policy-v2.json",
+  "title": "Migration policy v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "assessment_mode",
+    "profile",
+    "source_algorithm",
+    "target_algorithm",
+    "constraints",
+    "requirements",
+    "legacy_policy"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 2 },
+    "assessment_mode": {"enum": ["model-only", "detached"]},
+    "detached": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "public_key_sha256", "context_hex"],
+      "properties": {
+        "mode": {"const": "pure"},
+        "public_key_sha256": {"$ref": "#/$defs/digest"},
+        "context_hex": {"type": "string", "maxLength": 510, "pattern": "^([0-9a-f]{2})*$(?![\\s\\S])"}
+      }
+    },
+    "profile": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$(?![\\s\\S])"
+    },
+    "source_algorithm": { "$ref": "#/$defs/classical" },
+    "target_algorithm": { "enum": ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"] },
+    "target_environment": {
+      "type": "string",
+      "maxLength": 96,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$(?![\\s\\S])"
+    },
+    "constraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_signature_bytes", "max_public_key_bytes", "max_verify_p95_ms"],
+      "properties": {
+        "max_signature_bytes": {"$ref": "#/$defs/bytes"},
+        "max_public_key_bytes": {"$ref": "#/$defs/bytes"},
+        "serialized_public_key": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["format", "max_bytes"],
+          "properties": {
+            "format": {"enum": ["der", "pem"]},
+            "max_bytes": {"$ref": "#/$defs/bytes"}
+          }
+        },
+        "serialized_artifact": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["format", "max_bytes"],
+          "properties": {
+            "format": {"enum": ["detached", "container"]},
+            "max_bytes": {"$ref": "#/$defs/bytes"}
+          }
+        },
+        "max_verify_p95_ms": {
+          "type": "number",
+          "maximum": 9007199254740991,
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "requirements": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "negative_tests",
+        "cross_provider_verification",
+        "independent_implementation",
+        "legacy_verification",
+        "target_device_validation"
+      ],
+      "properties": {
+        "negative_tests": { "type": "boolean" },
+        "cross_provider_verification": { "type": "boolean" },
+        "independent_implementation": { "type": "boolean" },
+        "legacy_verification": { "type": "boolean" },
+        "target_device_validation": { "type": "boolean" }
+      }
+    },
+    "legacy_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["allowed_algorithms", "allow_new_classical_only_artifacts"],
+      "properties": {
+        "allowed_algorithms": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/classical" },
+          "maxItems": 2,
+          "uniqueItems": true
+        },
+        "allow_new_classical_only_artifacts": { "type": "boolean" },
+        "authorization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["artifact_sha256", "public_key_sha256"],
+          "properties": {
+            "artifact_sha256": {"$ref": "#/$defs/digest"},
+            "public_key_sha256": {"$ref": "#/$defs/digest"}
+          }
+        }
+      }
+    }
+  },
+  "if": {"properties": {"requirements": {"properties": {"independent_implementation": {"const": true}}}}},
+  "then": {"properties": {"requirements": {"properties": {"cross_provider_verification": {"const": true}}}}},
+  "allOf": [{
+    "if": {"properties": {"assessment_mode": {"const": "detached"}}},
+    "then": {"required": ["detached"]},
+    "else": {"not": {"required": ["detached"]}}
+  }],
+  "$defs": {
+    "classical": {"enum": ["Ed25519", "ECDSA-P256"]},
+    "bytes": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "digest": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"}
+  }
+}

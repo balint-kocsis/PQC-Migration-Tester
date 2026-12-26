@@ -1,0 +1,5 @@
+[
+  {"algorithm": "ML-DSA-44", "budget_bytes": 4096, "signature_bytes": 2420, "margin_bytes": 1676},
+  {"algorithm": "ML-DSA-65", "budget_bytes": 4096, "signature_bytes": 3309, "margin_bytes": 787},
+  {"algorithm": "ML-DSA-87", "budget_bytes": 4096, "signature_bytes": 4627, "margin_bytes": -531}
+]

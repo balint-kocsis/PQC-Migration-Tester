@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Selected public file inventory v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "command", "tool_version", "decision", "coverage", "limits_reached", "files", "certificates", "public_keys", "findings"],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "command": {"const": "discover"},
+    "tool_version": {"$ref": "#/$defs/name"},
+    "decision": {"enum": ["PASS", "INCONCLUSIVE"]},
+    "coverage": {
+      "type": "object",
+      "required": ["files", "empty_directories", "complete_files", "incomplete_files", "unique_certificates", "unique_public_keys", "occurrences", "skipped_private"],
+      "maxProperties": 8,
+      "additionalProperties": {"type": "integer", "minimum": 0, "maximum": 128}
+    },
+    "limits_reached": {
+      "type": "array", "uniqueItems": true, "maxItems": 4,
+      "items": {"enum": ["files", "bytes", "blocks", "output"]}
+    },
+    "files": {
+      "type": "array", "maxItems": 128,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["ref", "status", "skipped_private", "occurrences"],
+        "properties": {
+          "ref": {"type": "string", "pattern": "^F[0-9]{3}$", "maxLength": 4},
+          "path": {"type": "string", "maxLength": 1024, "pattern": "^[ -~]+$(?![\\s\\S])"},
+          "status": {"enum": ["complete", "malformed", "rejected", "limit", "unreadable", "no-public-objects"]},
+          "skipped_private": {"type": "integer", "minimum": 0, "maximum": 128},
+          "occurrences": {
+            "type": "array", "maxItems": 128,
+            "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["block", "spki_sha256", "certificate_sha256"],
+              "properties": {
+                "block": {"type": "integer", "minimum": 1, "maximum": 128},
+                "spki_sha256": {"$ref": "#/$defs/digest"},
+                "certificate_sha256": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/digest"}]}
+              }
+            }
+          }
+        }
+      }
+    },
+    "public_keys": {
+      "type": "object", "maxProperties": 128, "propertyNames": {"$ref": "#/$defs/digest"},
+      "additionalProperties": {"$ref": "#/$defs/algorithm"}
+    },
+    "certificates": {
+      "type": "object", "maxProperties": 128, "propertyNames": {"$ref": "#/$defs/digest"},
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false,
+        "required": ["spki_sha256", "issuer_signature", "key_usage", "extended_key_usage", "ca", "unknown_extensions", "critical_extensions"],
+        "properties": {
+          "spki_sha256": {"$ref": "#/$defs/digest"},
+          "issuer_signature": {"$ref": "#/$defs/algorithm"},
+          "key_usage": {
+            "type": ["array", "null"], "maxItems": 9, "uniqueItems": true,
+            "items": {"enum": ["digital_signature", "content_commitment", "key_encipherment", "data_encipherment", "key_agreement", "key_cert_sign", "crl_sign", "encipher_only", "decipher_only"]}
+          },
+          "extended_key_usage": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/oids"}]},
+          "ca": {"type": ["boolean", "null"]},
+          "unknown_extensions": {"$ref": "#/$defs/oids"},
+          "critical_extensions": {"$ref": "#/$defs/oids"}
+        }
+      }
+    },
+    "findings": {
+      "type": "array", "maxItems": 1024,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["object_sha256", "role", "review"],
+        "properties": {
+          "object_sha256": {"$ref": "#/$defs/digest"},
+          "role": {"enum": ["subject-key", "issuer-signature", "standalone-key"]},
+          "review": {"enum": ["classical-signature", "classical-encipherment", "classical-key-agreement", "classical-key-role-unconfirmed", "identify-algorithm", "identify-parameters", "incompatible-key-usage", "unexpected-parameters"]}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$", "maxLength": 64},
+    "oid": {"type": "string", "maxLength": 96, "pattern": "^[0-2](\\.[0-9]+)+$(?![\\s\\S])"},
+    "oids": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/oid"}},
+    "name": {"type": "string", "maxLength": 96, "pattern": "^[a-zA-Z0-9._-]+$(?![\\s\\S])"},
+    "algorithm": {
+      "type": "object", "additionalProperties": false,
+      "required": ["oid", "name", "parameters"],
+      "properties": {
+        "oid": {"$ref": "#/$defs/oid"},
+        "name": {"$ref": "#/$defs/name"},
+        "parameters": {"enum": ["absent", "null", "named-curve", "pss", "unknown"]},
+        "parameter_sha256": {"$ref": "#/$defs/digest"},
+        "curve_oid": {"$ref": "#/$defs/oid"},
+        "curve": {"$ref": "#/$defs/name"},
+        "key_bits": {"type": "integer", "minimum": 1},
+        "hash_oid": {"$ref": "#/$defs/oid"},
+        "mgf_oid": {"$ref": "#/$defs/oid"},
+        "mgf_hash_oid": {"$ref": "#/$defs/oid"},
+        "salt_bytes": {"type": "integer", "minimum": 0},
+        "trailer": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
+}

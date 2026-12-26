@@ -1,0 +1,4 @@
+include AGENTS.md CONTRIBUTING.md SECURITY.md requirements*.txt requirements*.in
+include tests/check_*.py
+recursive-include tests/fixtures *.json
+recursive-include docs *.html *.css *.js .nojekyll

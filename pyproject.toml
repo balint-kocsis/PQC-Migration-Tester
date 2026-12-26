@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pqc-migration-tester"
+version = "0.1.0a1"
+description = "Offline signature migration assessment and cryptographic interoperability checks"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["cryptography==51.0.1", "jsonschema==4.26.0"]
+
+[project.scripts]
+pqc-migration-tester = "migration:main"
+
+[tool.setuptools]
+py-modules = ["migration", "policy", "providers", "regression"]
+packages = ["pqc_migration_tester"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+pqc_migration_tester = [
+    "schemas/*.json",
+    "vectors/*.json",
+    "vectors/README.md",
+    "vectors/LICENSE-Wycheproof.txt",
+    "examples/*.json",
+    "examples/sample.bin",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["B", "D", "E4", "E7", "E9", "F", "I", "S", "UP"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "pep257"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/test_*.py" = ["S101"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["migration.py", "policy.py", "providers.py", "regression.py", "tests"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = "--strict-config --strict-markers -ra"

@@ -1,0 +1,244 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    name: Build application wheel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - id: build
+        run: |
+          python -m venv --without-pip .venv
+          python -m pip --python .venv install --require-hashes --only-binary=:all: -r requirements-dev.txt
+          mkdir dist
+          .venv/bin/python -c 'from setuptools.build_meta import build_sdist; build_sdist("dist")'
+          .venv/bin/python -m pip wheel --no-index --no-deps --no-build-isolation --wheel-dir dist dist/pqc_migration_tester-0.1.0a1.tar.gz
+          .venv/bin/python tests/check_dist.py
+          digest=$(sha256sum dist/pqc_migration_tester-0.1.0a1-py3-none-any.whl | cut -d' ' -f1)
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          echo "Application wheel SHA-256 $digest"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: application-wheel
+          path: dist/pqc_migration_tester-0.1.0a1-py3-none-any.whl
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: application-source
+          path: dist/pqc_migration_tester-0.1.0a1.tar.gz
+          if-no-files-found: error
+
+  foundation:
+    needs: wheel
+    name: Foundation (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        python: ['3.11', '3.12', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: x64
+      - name: Verify clean wheel installs
+        shell: bash
+        run: |
+          python -m venv --without-pip .venv-runtime
+          python -m venv --without-pip .venv
+          python -m pip --python .venv-runtime install --require-hashes --only-binary=:all: -r requirements.txt
+          python -m pip --python .venv-runtime check
+          python -m pip --python .venv install --require-hashes --only-binary=:all: -r requirements-dev.txt
+          python -m pip --python .venv check
+      - name: Check formatting, typing, schema, and provider compatibility
+        shell: bash
+        run: |
+          py=.venv/bin/python
+          if [[ "$RUNNER_OS" == Windows ]]; then py=.venv/Scripts/python.exe; fi
+          "$py" -m ruff format --check .
+          "$py" -m ruff check .
+          "$py" -m mypy
+          "$py" -m pytest -q -s
+      - name: Audit locked dependencies, validate SBOMs and inventory licenses
+        shell: bash
+        run: |
+          py=.venv/bin/python
+          if [[ "$RUNNER_OS" == Windows ]]; then py=.venv/Scripts/python.exe; fi
+          # Audit every active pin, including pip and packaging, after verified installs.
+          for lock in requirements requirements-dev; do
+            "$py" -m pip_audit --strict --require-hashes --disable-pip -r "$lock.txt" \
+              --format cyclonedx-json --output "$lock.cdx.json"
+          done
+          runtime=.venv-runtime/bin/python
+          if [[ "$RUNNER_OS" == Windows ]]; then runtime=.venv-runtime/Scripts/python.exe; fi
+          runtime_site=$("$runtime" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+          "$py" - "$runtime_site" <<'PY'
+          import json
+          import sys
+          from importlib.metadata import distributions
+          from pathlib import Path
+
+          from cyclonedx.schema import SchemaVersion
+          from cyclonedx.validation.json import JsonStrictValidator
+          from packaging.utils import canonicalize_name
+
+          for lock, packages in (
+              ("requirements", distributions(path=[sys.argv[1].strip()])),
+              ("requirements-dev", distributions()),
+          ):
+              raw = Path(f"{lock}.cdx.json").read_text(encoding="utf-8")
+              if error := JsonStrictValidator(SchemaVersion.V1_4).validate_str(raw):
+                  raise SystemExit(str(error))
+              expected = {(canonicalize_name(p.name), p.version) for p in packages}
+              actual = {(canonicalize_name(c["name"]), c["version"]) for c in json.loads(raw)["components"]}
+              if not expected or actual != expected:
+                  raise SystemExit(f"{lock} SBOM mismatch: {actual ^ expected}")
+              print(f"{lock} CycloneDX 1.4 validated: {len(actual)} components")
+
+          for package in sorted(distributions(), key=lambda item: item.name.lower()):
+              metadata = package.metadata
+              license_name = metadata.get("License-Expression") or metadata.get("License")
+              if not license_name:
+                  classifiers = metadata.get_all("Classifier", [])
+                  license_name = ", ".join(
+                      item for item in classifiers if item.startswith("License :: ")
+                  )
+              if not license_name:
+                  raise SystemExit(f"Missing license metadata for {package.name}")
+              print(package.name, package.version, license_name.splitlines()[0])
+          PY
+      - name: Retain dependency evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ matrix.os }}-py${{ matrix.python }}
+          path: |
+            requirements.cdx.json
+            requirements-dev.cdx.json
+          if-no-files-found: error
+      - name: Build the OpenSSL 3.5 reference CLI
+        if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.13'
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --location --max-time 120 \
+            https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz \
+            --output openssl-3.5.10.tar.gz
+          echo '809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  openssl-3.5.10.tar.gz' | sha256sum --check
+          tar -xzf openssl-3.5.10.tar.gz
+          cd openssl-3.5.10
+          ./Configure no-shared no-tests
+          make -j2 build_sw
+      - name: Verify the standalone OpenSSL capability
+        if: matrix.python == '3.13'
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cli="$(git --exec-path)/../../bin/openssl.exe"
+            py=.venv/Scripts/python.exe
+          else
+            cli="$RUNNER_TEMP/openssl-3.5.10/apps/openssl"
+            py=.venv/bin/python
+          fi
+          version=$("$cli" version)
+          printf '%s\n' "$version"
+          [[ "$version" =~ ^OpenSSL\ ([0-9]+)\.([0-9]+)\. ]]
+          (( BASH_REMATCH[1] > 3 || (BASH_REMATCH[1] == 3 && BASH_REMATCH[2] >= 5) ))
+          algorithms=$("$cli" list -signature-algorithms -provider default)
+          for name in ML-DSA-44 ML-DSA-65 ML-DSA-87; do
+            grep -Fw -- "$name" <<< "$algorithms"
+          done
+          PQC_TEST_OPENSSL="$cli" "$py" -m pytest -q tests/test_adapters.py tests/test_providers.py tests/test_regression.py tests/test_policy.py tests/test_cli.py tests/test_detached.py tests/test_kem.py
+          "$py" -c 'from pathlib import Path; import sys; print("PQC_TEST_OPENSSL=" + str(Path(sys.argv[1]).resolve()))' "$cli" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: application-wheel
+          path: wheelhouse
+      - name: Prepare locked wheelhouse
+        shell: bash
+        env:
+          WHEEL_SHA256: ${{ needs.wheel.outputs.sha256 }}
+        run: |
+          [[ "$WHEEL_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          test "$(find wheelhouse -mindepth 1 | wc -l)" -eq 1
+          echo "$WHEEL_SHA256  wheelhouse/pqc_migration_tester-0.1.0a1-py3-none-any.whl" | sha256sum --check
+          python -m pip download --only-binary=:all: --require-hashes -r requirements.txt -d wheelhouse
+          cp requirements.txt wheelhouse/
+          echo "pqc-migration-tester==0.1.0a1 --hash=sha256:$WHEEL_SHA256" > wheelhouse/application.txt
+          mkdir "$RUNNER_TEMP/First run"
+          cp -R wheelhouse "$RUNNER_TEMP/First run/"
+      - name: Install and verify the exact wheel offline
+        shell: bash
+        working-directory: ${{ runner.temp }}/First run
+        run: |
+          unset PYTHONPATH
+          python -m venv --without-pip "wheel env"
+          python -m pip --python "wheel env" install --no-index --no-cache-dir --require-hashes --only-binary=:all: --find-links wheelhouse -r wheelhouse/requirements.txt -r wheelhouse/application.txt
+          python -m pip --python "wheel env" check
+          py="wheel env/bin/python"
+          if [[ "$RUNNER_OS" == Windows ]]; then py="wheel env/Scripts/python.exe"; fi
+          "$py" -I "$GITHUB_WORKSPACE/tests/check_wheel.py"
+      - name: Bash quick start
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: ${{ runner.temp }}/First run
+        run: |
+          unset PYTHONPATH
+          source "wheel env/bin/activate"
+          pqc-migration-tester doctor
+          status=0
+          pqc-migration-tester assess --example local-4096 || status=$?
+          test "$status" -eq 1
+          pqc-migration-tester assess --example local-5120
+      - name: PowerShell quick start
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: ${{ runner.temp }}/First run
+        run: |
+          $env:PYTHONPATH = $null
+          $tool = ".\wheel env\Scripts\pqc-migration-tester.exe"
+          & $tool doctor
+          if ($LASTEXITCODE -ne 0) { throw "Provider check failed" }
+          & $tool assess --example local-4096
+          if ($LASTEXITCODE -ne 1) { throw "Expected a blocked slot" }
+          & $tool assess --example local-5120
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan commit history with Gitleaks
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --location --max-time 120 \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            --output gitleaks.tar.gz
+          echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz' | sha256sum --check
+          tar -xzf gitleaks.tar.gz gitleaks
+          ./gitleaks git --redact=100 "$GITHUB_WORKSPACE"
